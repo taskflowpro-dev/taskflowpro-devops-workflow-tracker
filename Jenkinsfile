@@ -1,6 +1,7 @@
-
 pipeline {
-    agent any
+    agent {
+        label 'rootless-docker'
+    }
 
     options {
         timestamps()
@@ -38,7 +39,13 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    echo "Using Docker socket: $DOCKER_HOST"
+                    echo "Running as:"
+                    whoami
+
+                    echo "Docker socket:"
+                    echo "$DOCKER_HOST"
+
+                    docker context show
                     docker info
                 '''
             }
