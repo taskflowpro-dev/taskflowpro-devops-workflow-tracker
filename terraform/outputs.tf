@@ -15,3 +15,15 @@ output "database_container" {
 output "database_url" {
   value = "jdbc:postgresql://db:5432/${var.db_name}"
 }
+
+output "backend_container" {
+  value = docker_container.backend.name
+}
+
+output "backend_url" {
+  value = "http://localhost:${var.backend_port}"
+}
+
+output "backend_health_url" {
+  value = "http://localhost:${var.backend_port}/actuator/health"
+}
