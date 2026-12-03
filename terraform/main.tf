@@ -103,3 +103,43 @@ resource "docker_container" "backend" {
     docker_container.database
   ]
 }
+
+resource "docker_image" "frontend" {
+  name         = var.frontend_image
+  keep_locally = true
+}
+
+resource "docker_container" "frontend" {
+  name    = "${var.project_name}-frontend"
+  image   = docker_image.frontend.image_id
+  restart = "unless-stopped"
+
+  networks_advanced {
+    name = docker_network.taskflow_network.name
+  }
+
+  ports {
+    internal = 3000
+    external = var.frontend_port
+    ip       = "127.0.0.1"
+  }
+
+  healthcheck {
+    test = [
+      "CMD",
+      "node",
+      "-e",
+      "fetch('http://127.0.0.1:3000').then(response => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+    ]
+
+    interval     = "10s"
+    timeout      = "5s"
+    retries      = 6
+    start_period = "20s"
+  }
+
+  wait         = true
+  wait_timeout = 120
+
+  depends_on = [docker_container.backend]
+}

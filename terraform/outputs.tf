@@ -27,3 +27,13 @@ output "backend_url" {
 output "backend_health_url" {
   value = "http://localhost:${var.backend_port}/actuator/health"
 }
+
+output "frontend_container" {
+  description = "TaskFlow frontend container name"
+  value       = docker_container.frontend.name
+}
+
+output "frontend_url" {
+  description = "TaskFlow frontend application URL"
+  value       = "http://localhost:${var.frontend_port}"
+}

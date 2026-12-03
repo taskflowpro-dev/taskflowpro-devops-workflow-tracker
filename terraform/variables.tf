@@ -48,3 +48,20 @@ variable "frontend_origin" {
   type        = string
   default     = "http://localhost:3000"
 }
+
+variable "frontend_image" {
+  description = "TaskFlow frontend Docker image built with the browser-accessible backend API URL"
+  type        = string
+  default     = "hirukshanan/taskflow-frontend:latest"
+}
+
+variable "frontend_port" {
+  description = "Frontend host port; frontend_origin must match the published browser URL"
+  type        = number
+  default     = 3000
+
+  validation {
+    condition     = var.frontend_port >= 1 && var.frontend_port <= 65535 && floor(var.frontend_port) == var.frontend_port
+    error_message = "The frontend port must be a whole number between 1 and 65535."
+  }
+}
