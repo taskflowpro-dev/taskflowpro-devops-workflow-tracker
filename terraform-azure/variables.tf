@@ -4,9 +4,15 @@ variable "subscription_id" {
 }
 
 variable "location" {
-  description = "Azure region for all resources"
+  description = "Azure region for the regional workload resources"
   type        = string
-  default     = "southeastasia"
+  default     = "eastasia"
+}
+
+variable "resource_group_location" {
+  description = "Existing resource group's metadata region; defaults to the workload region for a new deployment"
+  type        = string
+  default     = null
 }
 
 variable "name_prefix" {
@@ -23,7 +29,7 @@ variable "name_prefix" {
 variable "vm_size" {
   description = "Azure VM size available in the selected region"
   type        = string
-  default     = "Standard_B2s_v2"
+  default     = "Standard_B2ls_v2"
 }
 
 variable "admin_username" {

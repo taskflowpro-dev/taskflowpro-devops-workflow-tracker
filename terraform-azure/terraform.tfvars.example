@@ -1,8 +1,10 @@
-subscription_id     = "00000000-0000-0000-0000-000000000000"
-location            = "southeastasia"
-name_prefix         = "taskflow-azure"
-vm_size             = "Standard_B2s_v2"
-admin_username      = "taskflowadmin"
-ssh_public_key_path = "~/.ssh/id_ed25519.pub"
-admin_source_cidrs  = ["203.0.113.10/32"]
-data_disk_size_gb   = 32
+# Keep the existing group's metadata in Central India. Omit resource_group_location for a fresh deployment.
+subscription_id         = "00000000-0000-0000-0000-000000000000"
+location                = "eastasia"
+resource_group_location = "centralindia"
+name_prefix             = "taskflow-azure"
+vm_size                 = "Standard_B2ls_v2"
+admin_username          = "taskflowadmin"
+ssh_public_key_path     = "~/.ssh/id_ed25519.pub"
+admin_source_cidrs      = ["203.0.113.10/32"]
+data_disk_size_gb       = 32

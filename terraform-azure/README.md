@@ -17,23 +17,33 @@ This is a single-host demo with a single failure domain.
 
 | Azure size | vCPU / RAM | When to use it |
 | --- | --- | --- |
-| `Standard_B2s_v2` | 2 / 8 GiB | Recommended starting point for light demos. Leaves room for the JVM, PostgreSQL, Next.js, and Ubuntu. |
-| `Standard_B2ls_v2` | 2 / 4 GiB | Cheaper option for light use after testing memory limits, JVM heap, and concurrent requests. |
-| `Standard_B4ls_v2` | 4 / 8 GiB | Consider if CPU saturation is the bottleneck. Use a non-burstable size if sustained load exhausts CPU credits. |
+| `Standard_B2ls_v2` | 2 / 4 GiB | Default for short university demo sessions, subject to quota and availability. |
+| `Standard_B2s_v2` | 2 / 8 GiB | Fallback if deployment testing shows the application needs more memory. |
 
-These are burstable sizes. Build images on Jenkins, pull them on the VM, and
-leave local AI model hosting out of the demo VM's sizing budget.
+These are burstable sizes. The existing Jenkins pipeline builds the images,
+and the VM pulls the prebuilt images from Docker Hub. Jenkins and local
+Ollama stay off the VM. Leave `OLLAMA_MODEL` unset in the Azure deployment.
 [Microsoft Bsv2 specifications](https://learn.microsoft.com/azure/virtual-machines/sizes/general-purpose/bsv2-series)
 
-Southeast Asia is a starting region. In the Azure calculator, select the exact
-region, Linux SKU, and expected allocated hours, such as 40 hours for demos or
-roughly 730 hours per month for continuous operation. Multiply allocated hours
-by the VM hourly rate, then add the OS disk, data disk, Standard public IPv4,
-and any billable disk operations, snapshots, backups, and outbound data.
+East Asia is the approved workload region. The existing `taskflow-azure-rg`
+keeps its metadata in Central India using `resource_group_location`. The
+Azure for Students location policy permits East Asia workload resources.
+Keep that metadata override when using the existing state. For a fresh
+deployment with a new resource group, omit `resource_group_location` so
+both locations default to East Asia.
+
+Use the Azure Pricing Calculator for the selected region and demo hours.
+Budget for the OS disk, data disk, Standard public IPv4, and any billable disk
+operations, snapshots, backups, and outbound data. Deallocate after each demo.
+At East Asia retail rates, 10, 20, and 40 compute hours cost about US$9.03,
+US$9.62, and US$10.79 respectively, including two 32 GiB Standard SSDs and a
+static IPv4 retained all month. Usage-based charges and taxes are extra.
+Recheck prices and credits before provisioning.
 Deallocation stops VM compute billing. Disks and other retained resources
 can still accrue charges. Check credits, quotas and availability and set a
 budget alert before approving provisioning.
 [Azure Pricing Calculator](https://azure.microsoft.com/en-us/pricing/calculator/) ·
+[Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) ·
 [Azure VM states and billing](https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing)
 
 ## Authenticate and prepare inputs
@@ -49,8 +59,8 @@ az account set --subscription "<subscription-id>"
 az account show --query "{id:id,name:name,state:state}" --output table
 ```
 
-Use `az vm list-skus --location southeastasia --size Standard_B2s_v2 --all
---output table` and `az vm list-usage --location southeastasia --output table`
+Use `az vm list-skus --location eastasia --size Standard_B2ls_v2 --all
+--output table` and `az vm list-usage --location eastasia --output table`
 to check SKU restrictions and quota. Substitute the region and size you plan
 to use.
 
@@ -77,6 +87,21 @@ terraform validate
 ```
 
 ## Deployment plan for a later phase
+
+Start with this memory budget for the 4 GiB demo VM:
+
+| Service | Compose memory limit | Runtime starting point |
+| --- | ---: | --- |
+| Spring Boot API | 1 GiB | JVM maximum heap `-Xmx512m`, leaving room for native memory and threads |
+| PostgreSQL | 768 MiB | Start with `shared_buffers=128MB` and keep the connection pool small |
+| Next.js | 512 MiB | `NODE_OPTIONS=--max-old-space-size=320` |
+| HTTPS proxy | 128 MiB | Track memory with the other services |
+
+These limits total 2.375 GiB and leave about 1.625 GiB of nominal RAM for Ubuntu,
+Docker, and cache. During deployment testing, measure container memory with
+`docker stats --no-stream` and host memory with `free -h` at startup, idle,
+and under the expected demo load. Check for OOM kills and unexpected restarts.
+Adjust limits or resize only if measurements show the 4 GiB VM is insufficient.
 
 1. **Images.** Use a deployment Compose configuration that pulls the backend
    and frontend from Docker Hub by commit-specific tag or digest. Omit

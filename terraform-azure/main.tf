@@ -1,12 +1,12 @@
 resource "azurerm_resource_group" "taskflow" {
   name     = "${var.name_prefix}-rg"
-  location = var.location
+  location = coalesce(var.resource_group_location, var.location)
 }
 
 resource "azurerm_virtual_network" "taskflow" {
   name                = "${var.name_prefix}-vnet"
   resource_group_name = azurerm_resource_group.taskflow.name
-  location            = azurerm_resource_group.taskflow.location
+  location            = var.location
   address_space       = ["10.42.0.0/16"]
 }
 
@@ -20,7 +20,7 @@ resource "azurerm_subnet" "app" {
 resource "azurerm_network_security_group" "app" {
   name                = "${var.name_prefix}-nsg"
   resource_group_name = azurerm_resource_group.taskflow.name
-  location            = azurerm_resource_group.taskflow.location
+  location            = var.location
 
   security_rule {
     name                       = "AllowAdminSsh"
@@ -62,7 +62,7 @@ resource "azurerm_network_security_group" "app" {
 resource "azurerm_public_ip" "app" {
   name                = "${var.name_prefix}-ip"
   resource_group_name = azurerm_resource_group.taskflow.name
-  location            = azurerm_resource_group.taskflow.location
+  location            = var.location
   allocation_method   = "Static"
   sku                 = "Standard"
 }
@@ -70,7 +70,7 @@ resource "azurerm_public_ip" "app" {
 resource "azurerm_network_interface" "app" {
   name                = "${var.name_prefix}-nic"
   resource_group_name = azurerm_resource_group.taskflow.name
-  location            = azurerm_resource_group.taskflow.location
+  location            = var.location
 
   ip_configuration {
     name                          = "primary"
@@ -88,7 +88,7 @@ resource "azurerm_network_interface_security_group_association" "app" {
 resource "azurerm_linux_virtual_machine" "app" {
   name                            = "${var.name_prefix}-vm"
   resource_group_name             = azurerm_resource_group.taskflow.name
-  location                        = azurerm_resource_group.taskflow.location
+  location                        = var.location
   size                            = var.vm_size
   network_interface_ids           = [azurerm_network_interface.app.id]
   admin_username                  = var.admin_username
@@ -119,7 +119,7 @@ resource "azurerm_linux_virtual_machine" "app" {
 resource "azurerm_managed_disk" "postgres" {
   name                 = "${var.name_prefix}-postgres"
   resource_group_name  = azurerm_resource_group.taskflow.name
-  location             = azurerm_resource_group.taskflow.location
+  location             = var.location
   storage_account_type = "StandardSSD_LRS"
   create_option        = "Empty"
   disk_size_gb         = var.data_disk_size_gb
