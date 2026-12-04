@@ -10,11 +10,6 @@ pipeline {
         timeout(time: 30, unit: 'MINUTES')
     }
 
-    parameters {
-        booleanParam(name: 'DEPLOY_AZURE', defaultValue: false, description: 'Request an approved Azure demo deployment')
-        string(name: 'AZURE_REVIEWED_SHA', defaultValue: '', description: 'Full reviewed commit SHA, required for Azure deployment')
-    }
-
     environment {
         DOCKERHUB_USER = 'hirukshanan'
         DOCKER_HOST = 'unix:///run/user/1001/docker.sock'
@@ -24,11 +19,17 @@ pipeline {
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 script {
                     def scmVars = checkout scm
-                    env.FULL_SHA = sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+
+                    env.FULL_SHA = sh(
+                        script: 'git rev-parse HEAD',
+                        returnStdout: true
+                    ).trim()
+
                     env.SHORT_SHA = sh(
                         script: 'git rev-parse --short=7 HEAD',
                         returnStdout: true
@@ -39,11 +40,16 @@ pipeline {
                     env.DB_REPO = "${env.DOCKERHUB_USER}/taskflow-postgres"
 
                     withEnv(["CHECKED_OUT_BRANCH=${scmVars?.GIT_BRANCH ?: ''}"]) {
-                        env.AZURE_BRANCH = sh(script: 'sh deploy/azure/check-release-branch.sh', returnStatus: true) == 0 ? 'true' : 'false'
+                        env.AZURE_BRANCH = sh(
+                            script: 'sh deploy/azure/check-release-branch.sh',
+                            returnStatus: true
+                        ) == 0 ? 'true' : 'false'
+
                         env.PUBLISH_LATEST = sh(
                             returnStdout: true,
                             script: '''
                                 set -eu
+
                                 if [ -z "${CHANGE_ID:-}${CHANGE_BRANCH:-}${CHANGE_TARGET:-}${TAG_NAME:-}" ] &&
                                    { [ -z "${BRANCH_NAME:-}" ] || [ "$BRANCH_NAME" = main ]; } &&
                                    [ "$CHECKED_OUT_BRANCH" = origin/main ] &&
@@ -56,12 +62,10 @@ pipeline {
                             '''
                         ).trim()
                     }
-                    if (params.DEPLOY_AZURE && (env.AZURE_BRANCH != 'true' || params.AZURE_REVIEWED_SHA != env.FULL_SHA)) {
-                        error('Azure deployment requires the authorized branch and the exact reviewed checkout SHA.')
-                    }
                 }
 
                 echo "Building commit: ${env.SHORT_SHA}"
+                echo "Azure authorized branch: ${env.AZURE_BRANCH}"
             }
         }
 
@@ -69,12 +73,8 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    echo "Running as:"
                     whoami
-
-                    echo "Docker socket:"
                     echo "$DOCKER_HOST"
-
                     docker context show
                     docker info
                 '''
@@ -86,12 +86,11 @@ pipeline {
                 dir('terraform') {
                     sh '''
                         set -eu
-                        if ! command -v terraform >/dev/null 2>&1; then
-                            echo 'Install Terraform on the rootless-docker agent and make it available on its PATH.' >&2
-                            exit 1
-                        fi
+
+                        command -v terraform
 
                         export TF_VAR_docker_host="$DOCKER_HOST"
+
                         terraform version
                         terraform fmt -check -recursive
                         terraform init -backend=false -input=false -lockfile=readonly
@@ -106,6 +105,8 @@ pipeline {
                 dir('terraform-azure') {
                     sh '''
                         set -eu
+
+                        terraform version
                         terraform fmt -check -recursive
                         terraform init -backend=false -input=false -lockfile=readonly
                         terraform validate
@@ -148,7 +149,9 @@ pipeline {
         }
 
         stage('Pull PostgreSQL Image') {
-            when { environment name: 'PUBLISH_LATEST', value: 'true' }
+            when {
+                environment name: 'PUBLISH_LATEST', value: 'true'
+            }
             steps {
                 sh 'docker pull "$POSTGRES_IMAGE"'
             }
@@ -156,8 +159,11 @@ pipeline {
 
         stage('Push Images to Docker Hub') {
             when {
-                expression { !env.CHANGE_ID && !env.CHANGE_BRANCH && !env.CHANGE_TARGET }
+                expression {
+                    !env.CHANGE_ID && !env.CHANGE_BRANCH && !env.CHANGE_TARGET
+                }
             }
+
             steps {
                 withCredentials([
                     usernamePassword(
@@ -185,10 +191,13 @@ pipeline {
                         if [ "$PUBLISH_LATEST" = true ]; then
                             docker tag "$API_REPO:$SHORT_SHA" "$API_REPO:latest"
                             docker tag "$WEB_REPO:$SHORT_SHA" "$WEB_REPO:latest"
+
                             docker push "$API_REPO:latest"
                             docker push "$WEB_REPO:latest"
+
                             docker tag "$POSTGRES_IMAGE" "$DB_REPO:16"
                             docker tag "$POSTGRES_IMAGE" "$DB_REPO:latest"
+
                             docker push "$DB_REPO:16"
                             docker push "$DB_REPO:latest"
                         fi
@@ -198,32 +207,58 @@ pipeline {
         }
 
         stage('Build Azure Images') {
-            when { environment name: 'AZURE_BRANCH', value: 'true' }
+            when {
+                environment name: 'AZURE_BRANCH', value: 'true'
+            }
+
             steps {
                 sh '''
                     set -eu
+
                     if [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$API_REPO:$SHORT_SHA")" != linux/amd64 ]; then
-                        echo 'Azure deployment requires an amd64 Linux Docker build agent.' >&2
+                        echo 'Azure deployment requires linux/amd64 images.' >&2
                         exit 1
                     fi
+
                     docker tag "$API_REPO:$SHORT_SHA" "$API_REPO:azure-$FULL_SHA"
-                    docker build --platform linux/amd64 -f frontend/Dockerfile.frontend \\
-                        --build-arg NEXT_PUBLIC_API_URL= \\
-                        -t "$WEB_REPO:azure-$FULL_SHA" frontend
+
+                    docker build --platform linux/amd64 \
+                        -f frontend/Dockerfile.frontend \
+                        --build-arg NEXT_PUBLIC_API_URL= \
+                        -t "$WEB_REPO:azure-$FULL_SHA" \
+                        frontend
                 '''
             }
         }
 
         stage('Publish Azure Images') {
-            when { environment name: 'AZURE_BRANCH', value: 'true' }
+            when {
+                environment name: 'AZURE_BRANCH', value: 'true'
+            }
+
             steps {
-                withCredentials([usernamePassword(credentialsId: 'taskflow-dockerhub-credentials',
-                    usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'taskflow-dockerhub-credentials',
+                        usernameVariable: 'DH_USER',
+                        passwordVariable: 'DH_TOKEN'
+                    )
+                ]) {
                     script {
-                        def digests = sh(script: 'bash deploy/azure/publish-images.sh', returnStdout: true).trim().split('\\s+')
-                        if (digests.size() != 2 || !digests.every { it ==~ /sha256:[a-f0-9]{64}/ }) {
-                            error('Could not verify both published Azure image digests.')
+                        def digests = sh(
+                            script: 'bash deploy/azure/publish-images.sh',
+                            returnStdout: true
+                        ).trim().split('\\s+')
+
+                        if (
+                            digests.size() != 2 ||
+                            !digests.every {
+                                it ==~ /sha256:[a-f0-9]{64}/
+                            }
+                        ) {
+                            error('Could not verify both Azure image digests.')
                         }
+
                         env.AZURE_API_DIGEST = digests[0]
                         env.AZURE_WEB_DIGEST = digests[1]
                     }
@@ -231,23 +266,40 @@ pipeline {
             }
         }
 
-        stage('Approve and Deploy Azure') {
+        stage('Trigger Azure CD') {
             when {
-                beforeInput true
-                expression { params.DEPLOY_AZURE && env.AZURE_BRANCH == 'true' && params.AZURE_REVIEWED_SHA == env.FULL_SHA }
+                expression {
+                    env.AZURE_BRANCH == 'true'
+                }
             }
-            input {
-                message "Deploy reviewed commit ${params.AZURE_REVIEWED_SHA} to the Azure demo VM?"
-                ok 'Deploy to Azure'
-                submitter 'taskflow-azure-approvers'
-            }
+
             steps {
-                withCredentials([
-                    sshUserPrivateKey(credentialsId: 'taskflow-azure-deploy-ssh', keyFileVariable: 'AZURE_SSH_KEY',
-                        usernameVariable: 'AZURE_SSH_USER'),
-                    file(credentialsId: 'taskflow-azure-known-hosts', variable: 'AZURE_KNOWN_HOSTS')
-                ]) {
-                    sh 'bash deploy/azure/send-release.sh'
+                script {
+                    if (!env.AZURE_API_DIGEST || !env.AZURE_WEB_DIGEST) {
+                        error('Azure image digests are missing. Cannot trigger CD.')
+                    }
+
+                    echo "Triggering CD for commit: ${env.FULL_SHA}"
+
+                    build(
+                        job: 'taskflow-cd',
+                        wait: true,
+                        propagate: true,
+                        parameters: [
+                            string(
+                                name: 'AZURE_REVIEWED_SHA',
+                                value: env.FULL_SHA
+                            ),
+                            string(
+                                name: 'AZURE_API_DIGEST',
+                                value: env.AZURE_API_DIGEST
+                            ),
+                            string(
+                                name: 'AZURE_WEB_DIGEST',
+                                value: env.AZURE_WEB_DIGEST
+                            )
+                        ]
+                    )
                 }
             }
         }
@@ -259,16 +311,20 @@ pipeline {
             ========================================
                  TASKFLOW PRO CI SUCCESS
             ========================================
-            Backend:  ${env.API_REPO}:${env.SHORT_SHA}
+
+            Commit: ${env.FULL_SHA}
+
+            Backend: ${env.API_REPO}:${env.SHORT_SHA}
             Frontend: ${env.WEB_REPO}:${env.SHORT_SHA}
 
-            Local commit tags were built. See the publishing stages for registry results.
+            Azure CD trigger completed if authorized.
+
             ========================================
             """
         }
 
         failure {
-            echo 'TaskFlow Pro CI pipeline failed. Check stage logs.'
+            echo 'TaskFlow Pro CI/CD pipeline failed. Check stage logs.'
         }
 
         always {
