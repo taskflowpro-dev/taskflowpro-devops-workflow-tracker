@@ -1,0 +1,20 @@
+[Unit]
+Description=TaskFlow Pro demo stack
+Requires=docker.service
+After=docker.service
+RequiresMountsFor=/srv/taskflow-data
+BindsTo=srv-taskflow\x2ddata.mount
+After=srv-taskflow\x2ddata.mount
+
+[Service]
+WorkingDirectory=/opt/taskflow-azure
+ExecStartPre=/usr/bin/mountpoint -q /srv/taskflow-data
+ExecStartPre=/usr/bin/sh -ec 'test "$$(findmnt -nr -o UUID --mountpoint /srv/taskflow-data)" = "$$(cat /etc/taskflow-azure-disk-uuid)"'
+ExecStart=/usr/bin/docker compose up --no-build --abort-on-container-exit
+ExecStop=/usr/bin/docker compose down
+Restart=always
+RestartSec=10s
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=multi-user.target
