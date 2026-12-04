@@ -86,7 +86,7 @@ pipeline {
                     set -eu
 
                     test -f deploy/azure/send-release.sh || {
-                        echo "Release helper not found."
+                        echo "Release helper not found." >&2
                         exit 1
                     }
 
@@ -112,32 +112,54 @@ pipeline {
 
         stage('Deploy to Azure') {
             steps {
+                echo 'Loading the Azure SSH private key and known_hosts credentials.'
+
                 withCredentials([
                     sshUserPrivateKey(
                         credentialsId: env.SSH_CREDENTIALS_ID,
                         keyFileVariable: 'AZURE_SSH_KEY',
                         usernameVariable: 'AZURE_SSH_USER'
                     ),
-
                     file(
                         credentialsId: env.KNOWN_HOSTS_CREDENTIALS_ID,
                         variable: 'AZURE_KNOWN_HOSTS'
                     )
                 ]) {
+                    echo 'Azure SSH credentials loaded.'
+
                     withEnv([
                         "AZURE_REVIEWED_SHA=${params.AZURE_REVIEWED_SHA}",
                         "AZURE_API_DIGEST=${params.AZURE_API_DIGEST}",
                         "AZURE_WEB_DIGEST=${params.AZURE_WEB_DIGEST}"
                     ]) {
                         sh '''
-                            set -eu
                             set +x
+                            set -eu
 
-                            echo "Starting Azure deployment..."
+                            if [ -z "${AZURE_SSH_USER:-}" ]; then
+                                echo "The Azure SSH credential has no username." >&2
+                                exit 1
+                            fi
 
-                            bash deploy/azure/send-release.sh
+                            if [ ! -r "${AZURE_SSH_KEY:-}" ] || [ ! -s "$AZURE_SSH_KEY" ]; then
+                                echo "The Azure SSH private key file is unreadable or empty." >&2
+                                exit 1
+                            fi
 
-                            echo "Release helper completed successfully."
+                            if [ ! -r "${AZURE_KNOWN_HOSTS:-}" ] || [ ! -s "$AZURE_KNOWN_HOSTS" ]; then
+                                echo "The Azure known_hosts file is unreadable or empty." >&2
+                                exit 1
+                            fi
+
+                            echo "Starting deploy/azure/send-release.sh."
+
+                            if bash deploy/azure/send-release.sh; then
+                                echo "Release helper completed successfully."
+                            else
+                                status=$?
+                                printf 'Release helper failed with exit code %s.\\n' "$status" >&2
+                                exit "$status"
+                            fi
                         '''
                     }
                 }
@@ -176,8 +198,7 @@ pipeline {
             Commit:
             ${params.AZURE_REVIEWED_SHA}
 
-            Check Jenkins console output and
-            Azure release helper logs.
+            Check the Deploy to Azure stage log.
 
             ========================================
             """
