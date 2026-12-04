@@ -6,6 +6,7 @@ pipeline {
     options {
         timestamps()
         disableConcurrentBuilds()
+        skipDefaultCheckout()
         timeout(time: 30, unit: 'MINUTES')
     }
 
@@ -13,18 +14,21 @@ pipeline {
         string(
             name: 'AZURE_REVIEWED_SHA',
             defaultValue: '',
+            trim: true,
             description: 'Full 40-character Git commit SHA from CI'
         )
 
         string(
             name: 'AZURE_API_DIGEST',
             defaultValue: '',
+            trim: true,
             description: 'Verified backend Docker image digest'
         )
 
         string(
             name: 'AZURE_WEB_DIGEST',
             defaultValue: '',
+            trim: true,
             description: 'Verified frontend Docker image digest'
         )
     }
@@ -40,19 +44,18 @@ pipeline {
     }
 
     stages {
-
         stage('Validate Deployment Parameters') {
             steps {
                 script {
-                    if (!(params.AZURE_REVIEWED_SHA ==~ /^[a-fA-F0-9]{40}$/)) {
+                    if (!((params.AZURE_REVIEWED_SHA ?: '') ==~ /^[a-fA-F0-9]{40}$/)) {
                         error('Invalid or missing reviewed commit SHA.')
                     }
 
-                    if (!(params.AZURE_API_DIGEST ==~ /^sha256:[a-f0-9]{64}$/)) {
+                    if (!((params.AZURE_API_DIGEST ?: '') ==~ /^sha256:[a-f0-9]{64}$/)) {
                         error('Invalid or missing backend image digest.')
                     }
 
-                    if (!(params.AZURE_WEB_DIGEST ==~ /^sha256:[a-f0-9]{64}$/)) {
+                    if (!((params.AZURE_WEB_DIGEST ?: '') ==~ /^sha256:[a-f0-9]{64}$/)) {
                         error('Invalid or missing frontend image digest.')
                     }
                 }
@@ -77,6 +80,8 @@ pipeline {
 
         stage('Verify Release Helper') {
             steps {
+                checkout scm
+
                 sh '''
                     set -eu
 
@@ -85,12 +90,7 @@ pipeline {
                         exit 1
                     }
 
-                    test -x deploy/azure/send-release.sh || {
-                        echo "Release helper is not executable."
-                        exit 1
-                    }
-
-                    echo "Azure release helper is available."
+                    bash -n deploy/azure/send-release.sh
                 '''
             }
         }
@@ -99,7 +99,10 @@ pipeline {
             steps {
                 timeout(time: 15, unit: 'MINUTES') {
                     input(
-                        message: "Deploy reviewed TaskFlow commit ${params.AZURE_REVIEWED_SHA} to Azure?",
+                        message: "Deploy this TaskFlow release to Azure?\n\n" +
+                            "Commit: ${params.AZURE_REVIEWED_SHA}\n" +
+                            "Backend: ${env.API_REPO}@${params.AZURE_API_DIGEST}\n" +
+                            "Frontend: ${env.WEB_REPO}@${params.AZURE_WEB_DIGEST}",
                         ok: 'Approve Deployment',
                         submitter: 'taskflow-azure-approvers'
                     )
