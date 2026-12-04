@@ -11,13 +11,14 @@ pipeline {
     }
 
     parameters {
-        string(name: 'AZURE_REVIEWED_SHA', defaultValue: '', description: 'Full 40-character commit SHA from CI')
+        string(name: 'AZURE_REVIEWED_SHA', defaultValue: '', description: 'Full Git commit SHA from CI')
         string(name: 'AZURE_API_DIGEST', defaultValue: '', description: 'Azure backend image digest from CI')
         string(name: 'AZURE_WEB_DIGEST', defaultValue: '', description: 'Azure frontend image digest from CI')
     }
 
     environment {
         TASKFLOW_AZURE_HOST = '20.24.82.161'
+        TASKFLOW_AZURE_HOST_FINGERPRINT = 'SHA256:a71um6Dx6aUtaxZZoP7N/pCBBw6WCFn//HmlOAqY0o4'
     }
 
     stages {
@@ -31,13 +32,13 @@ pipeline {
             steps {
                 script {
                     if (!(params.AZURE_REVIEWED_SHA ==~ /[a-f0-9]{40}/)) {
-                        error('Enter the full commit SHA from a successful Azure image build.')
+                        error('Enter the full 40-character commit SHA from CI.')
                     }
                     if (!(params.AZURE_API_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
-                        error('Enter the backend image digest from that CI build.')
+                        error('Enter the Azure backend image digest from CI.')
                     }
                     if (!(params.AZURE_WEB_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
-                        error('Enter the frontend image digest from that CI build.')
+                        error('Enter the Azure frontend image digest from CI.')
                     }
                 }
             }
@@ -63,7 +64,38 @@ pipeline {
                     )
                 ]) {
                     withEnv(["FULL_SHA=${params.AZURE_REVIEWED_SHA}"]) {
-                        sh 'bash deploy/azure/send-release.sh'
+                        sh '''
+                            set -eu
+
+                            if [ ! -s "$AZURE_KNOWN_HOSTS" ]; then
+                                echo 'The taskflow-azure-known-hosts credential file is empty or missing.' >&2
+                                exit 1
+                            fi
+
+                            if ! host_entries=$(ssh-keygen -F "$TASKFLOW_AZURE_HOST" -f "$AZURE_KNOWN_HOSTS"); then
+                                echo "The uploaded known_hosts file has no entry for $TASKFLOW_AZURE_HOST." >&2
+                                exit 1
+                            fi
+
+                            if ! fingerprints=$(printf '%s\\n' "$host_entries" |
+                                awk '$2 == "ssh-ed25519" { print $2, $3 }' |
+                                ssh-keygen -E sha256 -lf -); then
+                                echo 'The host entry has no valid ED25519 key.' >&2
+                                exit 1
+                            fi
+
+                            if ! printf '%s\\n' "$fingerprints" |
+                                awk -v expected="$TASKFLOW_AZURE_HOST_FINGERPRINT" '
+                                    $2 == expected { found = 1 }
+                                    END { exit !found }
+                                '; then
+                                echo 'The uploaded ED25519 host key does not match the verified Azure fingerprint.' >&2
+                                exit 1
+                            fi
+
+                            echo 'Azure host key verified.'
+                            bash deploy/azure/send-release.sh
+                        '''
                     }
                 }
             }
