@@ -20,6 +20,7 @@ pipeline {
         DOCKER_HOST = 'unix:///run/user/1001/docker.sock'
         DOCKER_BUILDKIT = '1'
         NEXT_PUBLIC_API_URL = 'http://localhost:8081'
+        POSTGRES_IMAGE = 'postgres:16'
     }
 
     stages {
@@ -35,6 +36,7 @@ pipeline {
 
                     env.API_REPO = "${env.DOCKERHUB_USER}/taskflow-backend"
                     env.WEB_REPO = "${env.DOCKERHUB_USER}/taskflow-frontend"
+                    env.DB_REPO = "${env.DOCKERHUB_USER}/taskflow-postgres"
 
                     withEnv(["CHECKED_OUT_BRANCH=${scmVars?.GIT_BRANCH ?: ''}"]) {
                         env.AZURE_BRANCH = sh(script: 'sh deploy/azure/check-release-branch.sh', returnStatus: true) == 0 ? 'true' : 'false'
@@ -145,6 +147,13 @@ pipeline {
             }
         }
 
+        stage('Pull PostgreSQL Image') {
+            when { environment name: 'PUBLISH_LATEST', value: 'true' }
+            steps {
+                sh 'docker pull "$POSTGRES_IMAGE"'
+            }
+        }
+
         stage('Push Images to Docker Hub') {
             when {
                 expression { !env.CHANGE_ID && !env.CHANGE_BRANCH && !env.CHANGE_TARGET }
@@ -178,11 +187,16 @@ pipeline {
                             docker tag "$WEB_REPO:$SHORT_SHA" "$WEB_REPO:latest"
                             docker push "$API_REPO:latest"
                             docker push "$WEB_REPO:latest"
+                            docker tag "$POSTGRES_IMAGE" "$DB_REPO:16"
+                            docker tag "$POSTGRES_IMAGE" "$DB_REPO:latest"
+                            docker push "$DB_REPO:16"
+                            docker push "$DB_REPO:latest"
                         fi
                     '''
                 }
             }
         }
+
         stage('Build Azure Images') {
             when { environment name: 'AZURE_BRANCH', value: 'true' }
             steps {

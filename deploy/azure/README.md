@@ -66,9 +66,11 @@ validates both Terraform configurations with backend initialization disabled.
 It runs the Maven tests against a disposable PostgreSQL instance with no
 published port, and runs Vitest in a disposable Node container. It then builds
 and publishes the existing short-SHA images on non-PR builds. The local frontend
-keeps its localhost API setting, and only an exact non-PR checkout of
-`origin/main` can publish `latest`. `Jenkinsfile.local-build` remains the local
-Compose deployment entry point.
+keeps its localhost API setting. Only an exact non-PR checkout of
+`origin/main` can publish `latest` or mirror the official PostgreSQL 16 image
+to the team's `taskflow-postgres:16` repository tag. The Azure stack keeps its
+configured PostgreSQL image and persistent disk.
+`Jenkinsfile.local-build` remains the local Compose deployment entry point.
 
 The exact `origin/feature/terraform-integration` tip also builds a frontend with
 an empty `NEXT_PUBLIC_API_URL` and publishes both Azure images with
@@ -76,9 +78,15 @@ an empty `NEXT_PUBLIC_API_URL` and publishes both Azure images with
 Hub and sends the approved commit and both digests to the VM. The VM pulls
 those exact digests. The Azure stage never publishes `latest`.
 
+Keep the separate `Jenkinsfile.deploy` job disabled for this Azure VM. The file
+is preserved for review with its owner. Its direct Compose restart skips the
+reviewed-commit approval and persistent-disk checks. If a separate deployment
+job is needed, have it use the same pinned SSH host key, approval checks and
+restricted release helper before enabling it for this VM.
+
 | Jenkins setting | Requirement |
 | --- | --- |
-| `taskflow-dockerhub-credentials` | Existing username/token credential with push access to the two application repositories. |
+| `taskflow-dockerhub-credentials` | Existing username/token credential with push access to both application repositories and the PostgreSQL mirror. |
 | `taskflow-azure-deploy-ssh` | Dedicated SSH username and private key for the restricted VM deployment account. Use a non-interactive key dedicated to this job. |
 | `taskflow-azure-known-hosts` | Jenkins secret file containing the VM's trusted OpenSSH host key entry for the exact configured hostname/IP. Verify it through an authenticated VM console or Azure Run Command before adding it. |
 | `TASKFLOW_AZURE_HOST` | Approved VM hostname or IPv4 address configured by the job administrator. |
