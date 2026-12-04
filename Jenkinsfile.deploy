@@ -11,171 +11,77 @@ pipeline {
     }
 
     parameters {
-        string(
-            name: 'AZURE_REVIEWED_SHA',
-            defaultValue: '',
-            trim: true,
-            description: 'Full 40-character Git commit SHA from CI'
-        )
-
-        string(
-            name: 'AZURE_API_DIGEST',
-            defaultValue: '',
-            trim: true,
-            description: 'Verified backend Docker image digest'
-        )
-
-        string(
-            name: 'AZURE_WEB_DIGEST',
-            defaultValue: '',
-            trim: true,
-            description: 'Verified frontend Docker image digest'
-        )
+        string(name: 'AZURE_REVIEWED_SHA', defaultValue: '', description: 'Full Git commit SHA from CI')
+        string(name: 'AZURE_API_DIGEST', defaultValue: '', description: 'Azure backend image digest from CI')
+        string(name: 'AZURE_WEB_DIGEST', defaultValue: '', description: 'Azure frontend image digest from CI')
     }
 
     environment {
-        DOCKERHUB_USER = 'hirukshanan'
-
-        API_REPO = 'hirukshanan/taskflow-backend'
-        WEB_REPO = 'hirukshanan/taskflow-frontend'
-
-        SSH_CREDENTIALS_ID = 'taskflow-azure-ssh'
-        KNOWN_HOSTS_CREDENTIALS_ID = 'taskflow-azure-known-hosts'
+        TASKFLOW_AZURE_HOST = '20.24.82.161'
     }
 
     stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
         stage('Validate Deployment Parameters') {
             steps {
                 script {
-                    if (!((params.AZURE_REVIEWED_SHA ?: '') ==~ /^[a-fA-F0-9]{40}$/)) {
-                        error('Invalid or missing reviewed commit SHA.')
+                    if (!(params.AZURE_REVIEWED_SHA ==~ /[a-f0-9]{40}/)) {
+                        error('AZURE_REVIEWED_SHA must be a full 40-character Git SHA.')
                     }
-
-                    if (!((params.AZURE_API_DIGEST ?: '') ==~ /^sha256:[a-f0-9]{64}$/)) {
-                        error('Invalid or missing backend image digest.')
+                    if (!(params.AZURE_API_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
+                        error('AZURE_API_DIGEST must contain the backend image digest from CI.')
                     }
-
-                    if (!((params.AZURE_WEB_DIGEST ?: '') ==~ /^sha256:[a-f0-9]{64}$/)) {
-                        error('Invalid or missing frontend image digest.')
+                    if (!(params.AZURE_WEB_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
+                        error('AZURE_WEB_DIGEST must contain the frontend image digest from CI.')
                     }
                 }
-
-                echo """
-                ========================================
-                    TASKFLOW PRO CD DEPLOYMENT
-                ========================================
-
-                Reviewed commit: ${params.AZURE_REVIEWED_SHA}
-
-                Backend:
-                ${env.API_REPO}@${params.AZURE_API_DIGEST}
-
-                Frontend:
-                ${env.WEB_REPO}@${params.AZURE_WEB_DIGEST}
-
-                ========================================
-                """
             }
         }
 
         stage('Verify Release Helper') {
             steps {
-                checkout scm
+                sh 'bash -n deploy/azure/send-release.sh'
+            }
+        }
 
-                sh '''
-                    set -eu
-
-                    test -f deploy/azure/send-release.sh || {
-                        echo "Release helper not found." >&2
-                        exit 1
-                    }
-
-                    bash -n deploy/azure/send-release.sh
-                '''
+        stage('Approve Deployment') {
+            input {
+                message "Deploy commit ${params.AZURE_REVIEWED_SHA} to Azure?"
+                ok 'Deploy'
+                submitter 'taskflow-azure-approvers'
+            }
+            steps {
+                echo 'Azure deployment approved.'
             }
         }
 
         stage('Deploy to Azure') {
             steps {
-                echo 'Loading the Azure SSH private key and known_hosts credentials.'
-
                 withCredentials([
                     sshUserPrivateKey(
-                        credentialsId: env.SSH_CREDENTIALS_ID,
+                        credentialsId: 'taskflow-azure-ssh',
                         keyFileVariable: 'AZURE_SSH_KEY',
                         usernameVariable: 'AZURE_SSH_USER'
                     ),
                     file(
-                        credentialsId: env.KNOWN_HOSTS_CREDENTIALS_ID,
+                        credentialsId: 'taskflow-azure-known-hosts',
                         variable: 'AZURE_KNOWN_HOSTS'
                     )
                 ]) {
-                    echo 'Azure SSH credentials loaded.'
-
                     withEnv([
-                        "AZURE_REVIEWED_SHA=${params.AZURE_REVIEWED_SHA}",
+                        "FULL_SHA=${params.AZURE_REVIEWED_SHA}",
                         "AZURE_API_DIGEST=${params.AZURE_API_DIGEST}",
                         "AZURE_WEB_DIGEST=${params.AZURE_WEB_DIGEST}"
                     ]) {
-                        sh '''
-                            set +x
-                            set -eu
-
-                            if [ -z "${AZURE_SSH_USER:-}" ]; then
-                                echo "The Azure SSH credential has no username." >&2
-                                exit 1
-                            fi
-
-                            if [ ! -r "${AZURE_SSH_KEY:-}" ] || [ ! -s "$AZURE_SSH_KEY" ]; then
-                                echo "The Azure SSH private key file is unreadable or empty." >&2
-                                exit 1
-                            fi
-
-                            if [ ! -r "${AZURE_KNOWN_HOSTS:-}" ] || [ ! -s "$AZURE_KNOWN_HOSTS" ]; then
-                                echo "The Azure known_hosts file is unreadable or empty." >&2
-                                exit 1
-                            fi
-
-                            echo "Starting deploy/azure/send-release.sh."
-
-                            if bash deploy/azure/send-release.sh; then
-                                echo "Release helper completed successfully."
-                            else
-                                status=$?
-                                printf 'Release helper failed with exit code %s.\\n' "$status" >&2
-                                exit "$status"
-                            fi
-                        '''
+                        sh 'bash deploy/azure/send-release.sh'
                     }
                 }
             }
-        }
-    }
-
-    post {
-        success {
-            echo """
-            ========================================
-                 TASKFLOW PRO CD SUCCESS
-            ========================================
-
-            Commit:
-            ${params.AZURE_REVIEWED_SHA}
-
-            Backend:
-            ${env.API_REPO}@${params.AZURE_API_DIGEST}
-
-            Frontend:
-            ${env.WEB_REPO}@${params.AZURE_WEB_DIGEST}
-
-            Azure deployment completed successfully.
-
-            ========================================
-            """
-        }
-
-        failure {
-            echo 'TaskFlow Pro CD failed. Check the failed stage in the Jenkins console.'
         }
     }
 }
