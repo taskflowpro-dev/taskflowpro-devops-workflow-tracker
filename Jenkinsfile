@@ -13,10 +13,14 @@ pipeline {
         DOCKERHUB_USER = 'hirukshanan'
         DOCKER_HOST = 'unix:///run/user/1001/docker.sock'
         DOCKER_BUILDKIT = '1'
+
         NEXT_PUBLIC_API_URL = 'http://localhost:8081'
+
+        POSTGRES_IMAGE = 'postgres:16'
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 checkout scm
@@ -29,6 +33,7 @@ pipeline {
 
                     env.API_REPO = "${env.DOCKERHUB_USER}/taskflow-backend"
                     env.WEB_REPO = "${env.DOCKERHUB_USER}/taskflow-frontend"
+                    env.DB_REPO = "${env.DOCKERHUB_USER}/taskflow-postgres"
                 }
 
                 echo "Building commit: ${env.SHORT_SHA}"
@@ -39,6 +44,7 @@ pipeline {
             steps {
                 sh '''
                     set -eu
+
                     echo "Running as:"
                     whoami
 
@@ -47,6 +53,26 @@ pipeline {
 
                     docker context show
                     docker info
+                '''
+            }
+        }
+
+        stage('Pull PostgreSQL Image') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Pulling official PostgreSQL image..."
+
+                    docker pull "$POSTGRES_IMAGE"
+
+                    docker tag \
+                        "$POSTGRES_IMAGE" \
+                        "$DB_REPO:16"
+
+                    docker tag \
+                        "$POSTGRES_IMAGE" \
+                        "$DB_REPO:latest"
                 '''
             }
         }
@@ -101,11 +127,19 @@ pipeline {
                             -u "$DH_USER" \
                             --password-stdin
 
+                        echo "Pushing backend..."
                         docker push "$API_REPO:$SHORT_SHA"
                         docker push "$API_REPO:latest"
 
+                        echo "Pushing frontend..."
                         docker push "$WEB_REPO:$SHORT_SHA"
                         docker push "$WEB_REPO:latest"
+
+                        echo "Pushing PostgreSQL..."
+                        docker push "$DB_REPO:16"
+                        docker push "$DB_REPO:latest"
+
+                        echo "All images pushed successfully."
                     '''
                 }
             }
@@ -118,10 +152,17 @@ pipeline {
             ========================================
                  TASKFLOW PRO CI SUCCESS
             ========================================
-            Backend:  ${env.API_REPO}:${env.SHORT_SHA}
-            Frontend: ${env.WEB_REPO}:${env.SHORT_SHA}
 
-            Both images pushed successfully.
+            Backend:
+            ${env.API_REPO}:${env.SHORT_SHA}
+
+            Frontend:
+            ${env.WEB_REPO}:${env.SHORT_SHA}
+
+            PostgreSQL:
+            ${env.DB_REPO}:16
+
+            All three images pushed successfully.
             ========================================
             """
         }
