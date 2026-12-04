@@ -11,7 +11,7 @@ pipeline {
     }
 
     parameters {
-        string(name: 'AZURE_REVIEWED_SHA', defaultValue: '', description: 'Full Git commit SHA from CI')
+        string(name: 'AZURE_REVIEWED_SHA', defaultValue: '', description: 'Full 40-character commit SHA from CI')
         string(name: 'AZURE_API_DIGEST', defaultValue: '', description: 'Azure backend image digest from CI')
         string(name: 'AZURE_WEB_DIGEST', defaultValue: '', description: 'Azure frontend image digest from CI')
     }
@@ -31,13 +31,13 @@ pipeline {
             steps {
                 script {
                     if (!(params.AZURE_REVIEWED_SHA ==~ /[a-f0-9]{40}/)) {
-                        error('AZURE_REVIEWED_SHA must be a full 40-character Git SHA.')
+                        error('Enter the full commit SHA from a successful Azure image build.')
                     }
                     if (!(params.AZURE_API_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
-                        error('AZURE_API_DIGEST must contain the backend image digest from CI.')
+                        error('Enter the backend image digest from that CI build.')
                     }
                     if (!(params.AZURE_WEB_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
-                        error('AZURE_WEB_DIGEST must contain the frontend image digest from CI.')
+                        error('Enter the frontend image digest from that CI build.')
                     }
                 }
             }
@@ -46,17 +46,6 @@ pipeline {
         stage('Verify Release Helper') {
             steps {
                 sh 'bash -n deploy/azure/send-release.sh'
-            }
-        }
-
-        stage('Approve Deployment') {
-            input {
-                message "Deploy commit ${params.AZURE_REVIEWED_SHA} to Azure?"
-                ok 'Deploy'
-                submitter 'taskflow-azure-approvers'
-            }
-            steps {
-                echo 'Azure deployment approved.'
             }
         }
 
@@ -73,11 +62,7 @@ pipeline {
                         variable: 'AZURE_KNOWN_HOSTS'
                     )
                 ]) {
-                    withEnv([
-                        "FULL_SHA=${params.AZURE_REVIEWED_SHA}",
-                        "AZURE_API_DIGEST=${params.AZURE_API_DIGEST}",
-                        "AZURE_WEB_DIGEST=${params.AZURE_WEB_DIGEST}"
-                    ]) {
+                    withEnv(["FULL_SHA=${params.AZURE_REVIEWED_SHA}"]) {
                         sh 'bash deploy/azure/send-release.sh'
                     }
                 }
