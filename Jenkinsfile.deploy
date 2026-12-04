@@ -39,7 +39,7 @@ pipeline {
         API_REPO = 'hirukshanan/taskflow-backend'
         WEB_REPO = 'hirukshanan/taskflow-frontend'
 
-        SSH_CREDENTIALS_ID = 'taskflow-azure-deploy-ssh'
+        SSH_CREDENTIALS_ID = 'taskflow-azure-ssh'
         KNOWN_HOSTS_CREDENTIALS_ID = 'taskflow-azure-known-hosts'
     }
 
@@ -92,21 +92,6 @@ pipeline {
 
                     bash -n deploy/azure/send-release.sh
                 '''
-            }
-        }
-
-        stage('Approve Azure Deployment') {
-            steps {
-                timeout(time: 15, unit: 'MINUTES') {
-                    input(
-                        message: "Deploy this TaskFlow release to Azure?\n\n" +
-                            "Commit: ${params.AZURE_REVIEWED_SHA}\n" +
-                            "Backend: ${env.API_REPO}@${params.AZURE_API_DIGEST}\n" +
-                            "Frontend: ${env.WEB_REPO}@${params.AZURE_WEB_DIGEST}",
-                        ok: 'Approve Deployment',
-                        submitter: 'taskflow-azure-approvers'
-                    )
-                }
             }
         }
 
@@ -190,18 +175,7 @@ pipeline {
         }
 
         failure {
-            echo """
-            ========================================
-                 TASKFLOW PRO CD FAILED
-            ========================================
-
-            Commit:
-            ${params.AZURE_REVIEWED_SHA}
-
-            Check the Deploy to Azure stage log.
-
-            ========================================
-            """
+            echo 'TaskFlow Pro CD failed. Check the failed stage in the Jenkins console.'
         }
     }
 }
