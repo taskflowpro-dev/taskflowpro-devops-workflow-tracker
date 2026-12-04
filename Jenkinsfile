@@ -6,6 +6,7 @@ pipeline {
     options {
         timestamps()
         disableConcurrentBuilds()
+        skipDefaultCheckout()
         timeout(time: 30, unit: 'MINUTES')
     }
 
@@ -116,10 +117,28 @@ pipeline {
                             -u "$DH_USER" \
                             --password-stdin
 
-                        docker push "$API_REPO:$SHORT_SHA"
+                        push_and_record_digest() {
+                            image="$1"
+                            digest_file="$2"
+
+                            push_output=$(docker push "$image") || return 1
+                            printf '%s\\n' "$push_output"
+
+                            digest=$(printf '%s\\n' "$push_output" |
+                                awk '$2 == "digest:" && $4 == "size:" { digest = $3 } END { print digest }')
+
+                            if ! printf '%s\\n' "$digest" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
+                                echo "Could not read the pushed digest for $image" >&2
+                                return 1
+                            fi
+
+                            printf '%s\\n' "$digest" > "$digest_file"
+                        }
+
+                        push_and_record_digest "$API_REPO:$SHORT_SHA" "$WORKSPACE@tmp/taskflow-api.digest"
                         docker push "$API_REPO:latest"
 
-                        docker push "$WEB_REPO:$SHORT_SHA"
+                        push_and_record_digest "$WEB_REPO:$SHORT_SHA" "$WORKSPACE@tmp/taskflow-web.digest"
                         docker push "$WEB_REPO:latest"
 
                         if [ "$IS_MAIN_BRANCH" = "true" ]; then
@@ -136,20 +155,37 @@ pipeline {
 
         stage('Trigger Azure CD') {
             when {
-                expression { env.IS_MAIN_BRANCH == 'true' }
+                expression {
+                    env.IS_MAIN_BRANCH == 'true' && currentBuild.currentResult == 'SUCCESS'
+                }
             }
             steps {
                 build(
                     job: 'taskflow-cd',
-                    wait: true,
-                    propagate: true,
+                    wait: false,
+                    quietPeriod: 0,
                     parameters: [
                         string(
-                            name: 'IMAGE_TAG',
-                            value: env.SHORT_SHA
+                            name: 'AZURE_REVIEWED_SHA',
+                            value: sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+                        ),
+                        string(
+                            name: 'AZURE_API_DIGEST',
+                            value: sh(
+                                script: 'cat "$WORKSPACE@tmp/taskflow-api.digest"',
+                                returnStdout: true
+                            ).trim()
+                        ),
+                        string(
+                            name: 'AZURE_WEB_DIGEST',
+                            value: sh(
+                                script: 'cat "$WORKSPACE@tmp/taskflow-web.digest"',
+                                returnStdout: true
+                            ).trim()
                         )
                     ]
                 )
+                echo 'Queued taskflow-cd.'
             }
         }
     }
