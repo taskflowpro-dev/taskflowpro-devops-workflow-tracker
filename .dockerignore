@@ -1,5 +1,10 @@
 .git
 .github
+terraform/
+terraform-azure/
+deploy/
+.env
+.env.*
 frontend/
 backend/target/
 backend/.env

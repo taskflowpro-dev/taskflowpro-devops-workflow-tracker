@@ -1,0 +1,80 @@
+name: taskflow-azure
+
+services:
+  db:
+    image: postgres:17-alpine
+    mem_limit: 768m
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=30"]
+    environment:
+      POSTGRES_DB: taskflow
+      POSTGRES_USER: taskflow
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Required}
+    volumes:
+      - type: bind
+        source: /srv/taskflow-data/postgres
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "taskflow", "-d", "taskflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    networks: [database]
+
+  api:
+    image: ${API_IMAGE:?Required}
+    mem_limit: 1g
+    environment:
+      JAVA_TOOL_OPTIONS: -Xmx512m
+      DATABASE_URL: jdbc:postgresql://db:5432/taskflow
+      DATABASE_USERNAME: taskflow
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Required}
+      JWT_SECRET: ${JWT_SECRET:?Required}
+      JWT_EXPIRATION_MS: "86400000"
+      FRONTEND_ORIGIN: http://localhost:8000
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [database, app]
+
+  web:
+    image: ${WEB_IMAGE:?Required}
+    mem_limit: 512m
+    environment:
+      NODE_OPTIONS: --max-old-space-size=320
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks: [app]
+
+  proxy:
+    image: nginx:1.28-alpine
+    mem_limit: 128m
+    ports:
+      - "127.0.0.1:8000:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/login"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks: [app]
+
+networks:
+  database:
+    internal: true
+  app: {}

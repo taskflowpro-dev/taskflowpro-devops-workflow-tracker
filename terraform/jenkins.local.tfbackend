@@ -1,0 +1,2 @@
+path          = "/var/lib/taskflow-terraform/terraform.tfstate"
+workspace_dir = "/var/lib/taskflow-terraform/workspaces"

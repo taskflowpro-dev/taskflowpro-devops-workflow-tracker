@@ -1,0 +1,6 @@
+project_name    = "taskflow-jenkins"
+db_name         = "taskflow_jenkins"
+db_username     = "taskflow_jenkins"
+backend_port    = 8081
+frontend_port   = 3000
+frontend_origin = "http://localhost:3000"

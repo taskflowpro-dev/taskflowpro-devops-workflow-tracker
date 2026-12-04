@@ -1,0 +1,14 @@
+.terraform/
+terraform.tfstate.d/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+*.tfplan.*
+tfplan
+tfplan.*
+*.tfbackend
+!jenkins.local.tfbackend
+crash.log
+crash.*.log
