@@ -1,3 +1,4 @@
+
 pipeline {
     agent {
         label 'rootless-docker'
@@ -11,9 +12,23 @@ pipeline {
     }
 
     parameters {
-        string(name: 'AZURE_REVIEWED_SHA', defaultValue: '', description: 'Full Git commit SHA from CI')
-        string(name: 'AZURE_API_DIGEST', defaultValue: '', description: 'Azure backend image digest from CI')
-        string(name: 'AZURE_WEB_DIGEST', defaultValue: '', description: 'Azure frontend image digest from CI')
+        string(
+            name: 'AZURE_REVIEWED_SHA',
+            defaultValue: '',
+            description: 'Full Git commit SHA from CI'
+        )
+
+        string(
+            name: 'AZURE_API_DIGEST',
+            defaultValue: '',
+            description: 'Azure backend image digest from CI'
+        )
+
+        string(
+            name: 'AZURE_WEB_DIGEST',
+            defaultValue: '',
+            description: 'Azure frontend image digest from CI'
+        )
     }
 
     environment {
@@ -22,6 +37,7 @@ pipeline {
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 checkout scm
@@ -34,9 +50,11 @@ pipeline {
                     if (!(params.AZURE_REVIEWED_SHA ==~ /[a-f0-9]{40}/)) {
                         error('Enter the full 40-character commit SHA from CI.')
                     }
+
                     if (!(params.AZURE_API_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
                         error('Enter the Azure backend image digest from CI.')
                     }
+
                     if (!(params.AZURE_WEB_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
                         error('Enter the Azure frontend image digest from CI.')
                     }
@@ -46,59 +64,121 @@ pipeline {
 
         stage('Verify Release Helper') {
             steps {
-                sh 'bash -n deploy/azure/send-release.sh'
+                sh '''
+                    set -eu
+
+                    bash -n deploy/azure/send-release.sh
+
+                    command -v ssh >/dev/null || {
+                        echo 'SSH client is not installed.'
+                        exit 1
+                    }
+
+                    command -v sshpass >/dev/null || {
+                        echo 'sshpass is not installed.'
+                        exit 1
+                    }
+
+                    command -v ssh-keygen >/dev/null || {
+                        echo 'ssh-keygen is not installed.'
+                        exit 1
+                    }
+
+                    echo 'Release helper and SSH tools verified.'
+                '''
             }
         }
 
         stage('Deploy to Azure') {
             steps {
                 withCredentials([
-                    sshUserPrivateKey(
-                        credentialsId: 'taskflow-azure-ssh',
-                        keyFileVariable: 'AZURE_SSH_KEY',
-                        usernameVariable: 'AZURE_SSH_USER'
+                    usernamePassword(
+                        credentialsId: 'azure-vm-credentials',
+                        usernameVariable: 'AZURE_SSH_USER',
+                        passwordVariable: 'SSHPASS'
                     ),
+
                     file(
                         credentialsId: 'taskflow-azure-known-hosts',
                         variable: 'AZURE_KNOWN_HOSTS'
                     )
                 ]) {
-                    withEnv(["FULL_SHA=${params.AZURE_REVIEWED_SHA}"]) {
+                    withEnv([
+                        "FULL_SHA=${params.AZURE_REVIEWED_SHA}",
+                        "AZURE_API_DIGEST=${params.AZURE_API_DIGEST}",
+                        "AZURE_WEB_DIGEST=${params.AZURE_WEB_DIGEST}"
+                    ]) {
                         sh '''
+                            set +x
                             set -eu
 
                             if [ ! -s "$AZURE_KNOWN_HOSTS" ]; then
-                                echo 'The taskflow-azure-known-hosts credential file is empty or missing.' >&2
+                                echo 'The known_hosts credential file is empty or missing.' >&2
                                 exit 1
                             fi
 
                             if ! host_entries=$(ssh-keygen -F "$TASKFLOW_AZURE_HOST" -f "$AZURE_KNOWN_HOSTS"); then
-                                echo "The uploaded known_hosts file has no entry for $TASKFLOW_AZURE_HOST." >&2
+                                echo "No known_hosts entry found for $TASKFLOW_AZURE_HOST." >&2
                                 exit 1
                             fi
 
                             if ! fingerprints=$(printf '%s\\n' "$host_entries" |
                                 awk '$2 == "ssh-ed25519" { print $2, $3 }' |
                                 ssh-keygen -E sha256 -lf -); then
-                                echo 'The host entry has no valid ED25519 key.' >&2
+                                echo 'No valid ED25519 host key found.' >&2
                                 exit 1
                             fi
 
                             if ! printf '%s\\n' "$fingerprints" |
                                 awk -v expected="$TASKFLOW_AZURE_HOST_FINGERPRINT" '
-                                    $2 == expected { found = 1 }
-                                    END { exit !found }
+                                    NF {
+                                        found = 1
+                                        if ($2 != expected) invalid = 1
+                                    }
+                                    END { exit (!found || invalid) }
                                 '; then
-                                echo 'The uploaded ED25519 host key does not match the verified Azure fingerprint.' >&2
+                                echo 'Azure host key fingerprint verification failed.' >&2
                                 exit 1
                             fi
 
                             echo 'Azure host key verified.'
+                            echo 'Testing Azure SSH connection...'
+
+                            sshpass -e ssh -F /dev/null -T \
+                                -o BatchMode=no \
+                                -o PubkeyAuthentication=no \
+                                -o PreferredAuthentications=password \
+                                -o NumberOfPasswordPrompts=1 \
+                                -o StrictHostKeyChecking=yes \
+                                -o HostKeyAlgorithms=ssh-ed25519 \
+                                -o UserKnownHostsFile="$AZURE_KNOWN_HOSTS" \
+                                -o GlobalKnownHostsFile=/dev/null \
+                                -o ConnectTimeout=15 \
+                                -l "$AZURE_SSH_USER" \
+                                -- "$TASKFLOW_AZURE_HOST" \
+                                "echo 'Azure SSH authentication successful.'"
+
+                            echo 'Starting Azure deployment...'
+
                             bash deploy/azure/send-release.sh
                         '''
                     }
                 }
             }
+        }
+    }
+
+    post {
+        success {
+            echo 'Azure deployment completed successfully.'
+        }
+
+        failure {
+            echo 'Azure deployment failed. Check Jenkins console output.'
+        }
+
+        aborted {
+            echo 'Azure deployment was aborted.'
         }
     }
 }
