@@ -3,7 +3,10 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 
-die() { printf '%s\n' "$*" >&2; exit 1; }
+die() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
 
 [[ "$EUID" == 0 ]] || die 'Run the installed release helper as root.'
 cd /opt/taskflow-azure
@@ -38,23 +41,28 @@ compose() {
 healthy() {
     local service container status
     systemctl is-active --quiet taskflow-azure.service || return 1
+
     for service in db api web proxy; do
         container=$(compose .env ps -q "$service" 2>/dev/null) || return 1
         [[ -n "$container" ]] || return 1
         status=$(docker inspect --format '{{.State.Health.Status}} {{.Config.Image}}' "$container" 2>/dev/null) || return 1
         [[ "$status" == 'healthy '* ]] || return 1
+
         case "$service" in
             api) [[ "$status" == "healthy $api" ]] || return 1 ;;
             web) [[ "$status" == "healthy $web" ]] || return 1 ;;
         esac
     done
+
     curl --noproxy '*' --fail --silent --max-time 3 --output /dev/null http://127.0.0.1:8000/login
 }
 
 api_repo=hirukshanan/taskflow-backend
 web_repo=hirukshanan/taskflow-frontend
+
 [[ -f .env && ! -L .env && "$(stat -c '%u:%a' .env)" == '0:600' ]] ||
     die 'Expected a root-owned, mode 0600 .env file.'
+
 check_mount
 old_api=$(read_ref API_IMAGE .env) || die 'Expected exactly one API_IMAGE assignment.'
 old_web=$(read_ref WEB_IMAGE .env) || die 'Expected exactly one WEB_IMAGE assignment.'
@@ -66,8 +74,8 @@ case "$#" in
         IFS= read -r -t 10 -n 190 request || die 'No valid release request received.'
         pattern='^([a-f0-9]{40}) (sha256:[a-f0-9]{64}) (sha256:[a-f0-9]{64})$'
         [[ "$request" =~ $pattern ]] || die 'Release request must contain a commit and two image digests.'
-        api="$api_repo:azure-${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
-        web="$web_repo:azure-${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
+        api="$api_repo:${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
+        web="$web_repo:${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
         ;;
     1)
         [[ "$1" == --rollback-schema-compatible ]] || die 'Unsupported release operation.'
@@ -76,26 +84,34 @@ case "$#" in
         check_ref "$api" "$api_repo" && check_ref "$web" "$web_repo" ||
             die 'Previous image references are invalid.'
         ;;
-    *) die 'Unsupported release operation.' ;;
+    *)
+        die 'Unsupported release operation.'
+        ;;
 esac
 
 candidate=''
 previous=''
+
 cleanup() {
     [[ -z "$candidate" ]] || rm -f -- "$candidate"
     [[ -z "$previous" ]] || rm -f -- "$previous"
 }
 trap cleanup EXIT
+
 candidate=$(mktemp .env.release.XXXXXXXX)
-# Copy other lines verbatim, including secrets, without sourcing or printing them.
-sed -e "s|^API_IMAGE=.*|API_IMAGE=$api|" -e "s|^WEB_IMAGE=.*|WEB_IMAGE=$web|" .env > "$candidate"
-compose "$candidate" config --quiet >/dev/null 2>&1 || die 'Candidate Compose configuration is invalid.'
+sed -e "s|^API_IMAGE=.*|API_IMAGE=$api|" \
+    -e "s|^WEB_IMAGE=.*|WEB_IMAGE=$web|" .env > "$candidate"
+
+compose "$candidate" config --quiet >/dev/null 2>&1 ||
+    die 'Candidate Compose configuration is invalid.'
 
 for image in "$api" "$web"; do
     if [[ "$image" == *@sha256:* ]]; then
-        docker pull --quiet "$image" >/dev/null 2>&1 || die 'Could not pull a pinned application image.'
+        docker pull --quiet "$image" >/dev/null 2>&1 ||
+            die 'Could not pull a pinned application image.'
     else
-        docker image inspect "$image" >/dev/null 2>&1 || die 'Previous unpinned image is absent from the local cache.'
+        docker image inspect "$image" >/dev/null 2>&1 ||
+            die 'Previous unpinned image is absent from the local cache.'
     fi
 done
 
@@ -111,6 +127,7 @@ fi
 
 systemctl restart taskflow-azure.service ||
     die 'Service restart failed. Check the mount and systemd status from an administrator session.'
+
 for attempt in {1..60}; do
     if healthy; then
         echo 'Azure deployment is healthy. All containers and the loopback endpoint passed.'
@@ -118,4 +135,5 @@ for attempt in {1..60}; do
     fi
     sleep 3
 done
+
 die 'Azure deployment failed health checks. Review database migration compatibility before any rollback.'
