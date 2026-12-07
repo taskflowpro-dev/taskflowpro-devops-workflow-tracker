@@ -1,134 +1,71 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-umask 077
 
 die() {
     printf '%s\n' "$*" >&2
     exit 1
 }
 
-[[ "$EUID" == 0 ]] || die 'Run the installed release helper as root.'
-cd /opt/taskflow-azure
-exec 9>.release.lock
-flock -n 9 || die 'Another Azure application release is running.'
+: "${AZURE_SSH_PASSWORD:?Missing Jenkins VM password}"
+: "${TASKFLOW_AZURE_HOST_FINGERPRINT:?Missing pinned Azure host fingerprint}"
 
-check_mount() {
-    local expected actual
-    expected=$(cat /etc/taskflow-azure-disk-uuid) || die 'Expected disk UUID is unavailable.'
-    actual=$(findmnt -nr -o UUID --mountpoint /srv/taskflow-data) || die 'Data disk is not mounted.'
-    [[ -n "$expected" && "$actual" == "$expected" && -d /srv/taskflow-data/postgres ]] ||
-        die 'Data disk UUID or PostgreSQL directory check failed.'
-}
+[[ "${TASKFLOW_AZURE_HOST:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] ||
+    die 'Invalid Azure hostname or IP.'
+[[ "${AZURE_SSH_USER:-}" =~ ^[a-z_][a-z0-9_-]*$ ]] ||
+    die 'Invalid Azure SSH username.'
+[[ "${FULL_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
+    die 'Invalid release commit SHA.'
+[[ "${AZURE_API_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+    die 'Invalid backend image digest.'
+[[ "${AZURE_WEB_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+    die 'Invalid frontend image digest.'
+[[ -s "${AZURE_KNOWN_HOSTS:-}" ]] ||
+    die 'The Jenkins known_hosts file is empty or missing.'
 
-read_ref() {
-    awk -v key="$1" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); count++ }
-        END { if (count != 1) exit 1 }' "$2"
-}
+ssh_dir=$(mktemp -d /tmp/taskflow-ssh.XXXXXXXX)
+known_hosts="$ssh_dir/known_hosts"
+askpass="$ssh_dir/askpass"
+trap 'rm -f -- "$known_hosts" "$askpass"; rmdir -- "$ssh_dir"' EXIT
 
-check_ref() {
-    [[ "$1" =~ ^"$2":([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})(@sha256:[a-f0-9]{64})?$ &&
-       "$1" != "$2:latest" && "$1" != "$2:latest@"* ]]
-}
+host_entries=$(ssh-keygen -F "$TASKFLOW_AZURE_HOST" -f "$AZURE_KNOWN_HOSTS") ||
+    die "No saved SSH host key for $TASKFLOW_AZURE_HOST."
 
-compose() {
-    local input=$1
-    shift
-    env -i PATH="$PATH" HOME=/root \
-        docker compose --project-name taskflow-azure --env-file "$input" -f compose.yaml "$@"
-}
+while read -r host key_type public_key rest; do
+    [[ "$key_type" == ssh-ed25519 ]] || continue
 
-healthy() {
-    local service container status
-    systemctl is-active --quiet taskflow-azure.service || return 1
-    for service in db api web proxy; do
-        container=$(compose .env ps -q "$service" 2>/dev/null) || return 1
-        [[ -n "$container" ]] || return 1
-        status=$(docker inspect --format '{{.State.Health.Status}} {{.Config.Image}}' "$container" 2>/dev/null) || return 1
-        [[ "$status" == 'healthy '* ]] || return 1
-        case "$service" in
-            api) [[ "$status" == "healthy $api" ]] || return 1 ;;
-            web) [[ "$status" == "healthy $web" ]] || return 1 ;;
-        esac
-    done
-    curl --noproxy '*' --fail --silent --max-time 3 --output /dev/null http://127.0.0.1:8000/login
-}
+    fingerprint=$(printf '%s %s\n' "$key_type" "$public_key" |
+        ssh-keygen -E sha256 -lf - | awk '{print $2}') || continue
 
-api_repo=hirukshanan/taskflow-backend
-web_repo=hirukshanan/taskflow-frontend
-
-[[ -f .env && ! -L .env && "$(stat -c '%u:%a' .env)" == '0:600' ]] ||
-    die 'Expected a root-owned, mode 0600 .env file.'
-
-check_mount
-old_api=$(read_ref API_IMAGE .env) || die 'Expected exactly one API_IMAGE assignment.'
-old_web=$(read_ref WEB_IMAGE .env) || die 'Expected exactly one WEB_IMAGE assignment.'
-check_ref "$old_api" "$api_repo" && check_ref "$old_web" "$web_repo" ||
-    die 'Current images must use the approved repositories and explicit tags.'
-
-case "$#" in
-    0)
-        IFS= read -r -t 10 -n 190 request || die 'No valid release request received.'
-        pattern='^([a-f0-9]{40}) (sha256:[a-f0-9]{64}) (sha256:[a-f0-9]{64})$'
-        [[ "$request" =~ $pattern ]] || die 'Release request must contain a commit and two image digests.'
-        api="$api_repo:${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
-        web="$web_repo:${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
-        ;;
-    1)
-        [[ "$1" == --rollback-schema-compatible ]] || die 'Unsupported release operation.'
-        api=$(read_ref API_IMAGE .previous-images) || die 'Previous API image is unavailable.'
-        web=$(read_ref WEB_IMAGE .previous-images) || die 'Previous frontend image is unavailable.'
-        check_ref "$api" "$api_repo" && check_ref "$web" "$web_repo" ||
-            die 'Previous image references are invalid.'
-        ;;
-    *)
-        die 'Unsupported release operation.'
-        ;;
-esac
-
-candidate=''
-previous=''
-cleanup() {
-    [[ -z "$candidate" ]] || rm -f -- "$candidate"
-    [[ -z "$previous" ]] || rm -f -- "$previous"
-}
-trap cleanup EXIT
-
-candidate=$(mktemp .env.release.XXXXXXXX)
-sed -e "s|^API_IMAGE=.*|API_IMAGE=$api|" \
-    -e "s|^WEB_IMAGE=.*|WEB_IMAGE=$web|" .env > "$candidate"
-compose "$candidate" config --quiet >/dev/null 2>&1 ||
-    die 'Candidate Compose configuration is invalid.'
-
-for image in "$api" "$web"; do
-    if [[ "$image" == *@sha256:* ]]; then
-        docker pull --quiet "$image" >/dev/null 2>&1 ||
-            die 'Could not pull a pinned application image.'
-    else
-        docker image inspect "$image" >/dev/null 2>&1 ||
-            die 'Previous unpinned image is absent from the local cache.'
+    if [[ "$fingerprint" == "$TASKFLOW_AZURE_HOST_FINGERPRINT" ]]; then
+        printf '%s %s %s\n' "$TASKFLOW_AZURE_HOST" "$key_type" "$public_key" > "$known_hosts"
+        break
     fi
-done
+done <<< "$host_entries"
 
-check_mount
-if [[ "$api" != "$old_api" || "$web" != "$old_web" ]]; then
-    if [[ "$#" == 0 ]]; then
-        previous=$(mktemp .previous-images.XXXXXXXX)
-        printf 'API_IMAGE=%s\nWEB_IMAGE=%s\n' "$old_api" "$old_web" > "$previous"
-        mv -fT -- "$previous" .previous-images
-    fi
-    mv -fT -- "$candidate" .env
-fi
+[[ -s "$known_hosts" ]] ||
+    die 'The Azure ED25519 host key does not match the pinned fingerprint.'
 
-systemctl restart taskflow-azure.service ||
-    die 'Service restart failed. Check the mount and systemd status from an administrator session.'
+cat > "$askpass" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$AZURE_SSH_PASSWORD"
+EOF
+chmod 700 "$askpass"
 
-for attempt in {1..60}; do
-    if healthy; then
-        echo 'Azure deployment is healthy. All containers and the loopback endpoint passed.'
-        exit 0
-    fi
-    sleep 3
-done
+export SSH_ASKPASS="$askpass"
+export SSH_ASKPASS_REQUIRE=force
 
-die 'Azure deployment failed health checks. Review database migration compatibility before any rollback.'
+printf '%s %s %s\n' "$FULL_SHA" "$AZURE_API_DIGEST" "$AZURE_WEB_DIGEST" |
+    ssh -F /dev/null -T \
+        -o BatchMode=no \
+        -o PreferredAuthentications=password \
+        -o PubkeyAuthentication=no \
+        -o NumberOfPasswordPrompts=1 \
+        -o StrictHostKeyChecking=yes \
+        -o HostKeyAlgorithms=ssh-ed25519 \
+        -o UserKnownHostsFile="$known_hosts" \
+        -o GlobalKnownHostsFile=/dev/null \
+        -o ConnectTimeout=15 \
+        -o ServerAliveInterval=15 \
+        -o ServerAliveCountMax=4 \
+        -l "$AZURE_SSH_USER" -- "$TASKFLOW_AZURE_HOST" \
+        '/usr/bin/sudo -n /usr/local/sbin/taskflow-azure-release'
