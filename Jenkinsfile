@@ -26,21 +26,27 @@ pipeline {
             steps {
                 script {
                     def checkoutVars = checkout scm
+
                     def gitBranch = checkoutVars.GIT_BRANCH ?: ''
 
-                    def branchName = env.BRANCH_NAME ?: (
-                        gitBranch.replaceFirst(
-                            /^(refs\/heads\/|(?:refs\/remotes\/)?[^\/]+\/)/,
-                            ''
-                        ) ?: checkoutVars.GIT_LOCAL_BRANCH
-                    )
+                    def branchName = env.BRANCH_NAME ?:
+                        checkoutVars.GIT_LOCAL_BRANCH ?:
+                        gitBranch
+
+                    def mainBranchNames = [
+                        'main',
+                        'origin/main',
+                        'refs/heads/main',
+                        'refs/remotes/origin/main'
+                    ]
 
                     env.IS_PR_BUILD = (
-                        env.CHANGE_ID != null && env.CHANGE_ID != ''
+                        env.CHANGE_ID != null &&
+                        env.CHANGE_ID != ''
                     ).toString()
 
                     env.IS_MAIN_BRANCH = (
-                        branchName == 'main' &&
+                        mainBranchNames.contains(branchName) &&
                         env.IS_PR_BUILD == 'false'
                     ).toString()
 
@@ -74,6 +80,7 @@ pipeline {
 
                     whoami
                     echo "$DOCKER_HOST"
+
                     docker context show
                     docker info
                 '''
@@ -85,10 +92,7 @@ pipeline {
                 sh '''
                     set -eu
 
-                    docker build \
-                        -f backend/Dockerfile.backend \
-                        -t "$API_REPO:$SHORT_SHA" \
-                        .
+                    docker build -f backend/Dockerfile.backend -t "$API_REPO:$SHORT_SHA" .
                 '''
             }
         }
@@ -98,11 +102,7 @@ pipeline {
                 sh '''
                     set -eu
 
-                    docker build \
-                        -f frontend/Dockerfile.frontend \
-                        --build-arg NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
-                        -t "$WEB_REPO:$SHORT_SHA" \
-                        frontend
+                    docker build -f frontend/Dockerfile.frontend --build-arg NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" -t "$WEB_REPO:$SHORT_SHA" frontend
                 '''
             }
         }
@@ -120,17 +120,11 @@ pipeline {
 
                     echo 'Preparing Azure backend image...'
 
-                    docker tag \
-                        "$API_REPO:$SHORT_SHA" \
-                        "$API_REPO:$AZURE_TAG"
+                    docker tag "$API_REPO:$SHORT_SHA" "$API_REPO:$AZURE_TAG"
 
                     echo 'Building Azure frontend image...'
 
-                    docker build \
-                        -f frontend/Dockerfile.frontend \
-                        --build-arg NEXT_PUBLIC_API_URL= \
-                        -t "$WEB_REPO:$AZURE_TAG" \
-                        frontend
+                    docker build -f frontend/Dockerfile.frontend --build-arg NEXT_PUBLIC_API_URL= -t "$WEB_REPO:$AZURE_TAG" frontend
 
                     echo 'Azure images prepared successfully.'
                 '''
@@ -147,6 +141,7 @@ pipeline {
             steps {
                 sh '''
                     set -eu
+
                     docker pull "$POSTGRES_IMAGE"
                 '''
             }
@@ -173,16 +168,14 @@ pipeline {
 
                         mkdir -p "$WORKSPACE@tmp"
 
-                        export DOCKER_CONFIG=$(mktemp -d "$WORKSPACE@tmp/docker-config.XXXXXXXX")
+                        DOCKER_CONFIG=$(mktemp -d "$WORKSPACE@tmp/docker-config.XXXXXXXX")
+                        export DOCKER_CONFIG
 
                         trap 'docker logout >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
 
-                        printf '%s\\n' "$DH_TOKEN" |
-                            docker login \
-                                -u "$DH_USER" \
-                                --password-stdin
+                        printf '%s\\n' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
 
-                        echo 'Pushing local application images...'
+                        echo 'Pushing application images...'
 
                         docker push "$API_REPO:$SHORT_SHA"
                         docker push "$WEB_REPO:$SHORT_SHA"
@@ -191,29 +184,20 @@ pipeline {
 
                             echo 'Publishing latest images...'
 
-                            docker tag \
-                                "$API_REPO:$SHORT_SHA" \
-                                "$API_REPO:latest"
-
-                            docker tag \
-                                "$WEB_REPO:$SHORT_SHA" \
-                                "$WEB_REPO:latest"
+                            docker tag "$API_REPO:$SHORT_SHA" "$API_REPO:latest"
+                            docker tag "$WEB_REPO:$SHORT_SHA" "$WEB_REPO:latest"
 
                             docker push "$API_REPO:latest"
                             docker push "$WEB_REPO:latest"
 
                             echo 'Publishing PostgreSQL images...'
 
-                            docker tag \
-                                "$POSTGRES_IMAGE" \
-                                "$DB_REPO:16"
-
-                            docker tag \
-                                "$POSTGRES_IMAGE" \
-                                "$DB_REPO:latest"
+                            docker tag "$POSTGRES_IMAGE" "$DB_REPO:16"
+                            docker tag "$POSTGRES_IMAGE" "$DB_REPO:latest"
 
                             docker push "$DB_REPO:16"
                             docker push "$DB_REPO:latest"
+
                         fi
                     '''
                 }
@@ -241,20 +225,18 @@ pipeline {
 
                         mkdir -p "$WORKSPACE@tmp"
 
-                        export DOCKER_CONFIG=$(mktemp -d "$WORKSPACE@tmp/docker-config.XXXXXXXX")
+                        DOCKER_CONFIG=$(mktemp -d "$WORKSPACE@tmp/docker-config.XXXXXXXX")
+                        export DOCKER_CONFIG
 
                         trap 'docker logout >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
 
-                        printf '%s\\n' "$DH_TOKEN" |
-                            docker login \
-                                -u "$DH_USER" \
-                                --password-stdin
+                        printf '%s\\n' "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin
 
-                        rm -f \
-                            "$WORKSPACE@tmp/taskflow-azure-api.digest" \
-                            "$WORKSPACE@tmp/taskflow-azure-web.digest"
+                        rm -f "$WORKSPACE@tmp/taskflow-azure-api.digest"
+                        rm -f "$WORKSPACE@tmp/taskflow-azure-web.digest"
 
                         push_and_record_digest() {
+
                             image="$1"
                             digest_file="$2"
 
@@ -269,16 +251,17 @@ pipeline {
                                     $2 == "digest:" && $4 == "size:" {
                                         digest = $3
                                     }
+
                                     END {
                                         print digest
                                     }
                                 ')
 
-                            if ! printf '%s\\n' "$digest" |
-                                grep -Eq '^sha256:[a-f0-9]{64}$'; then
+                            if ! printf '%s\\n' "$digest" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
 
                                 echo "Could not read image digest for $image" >&2
                                 return 1
+
                             fi
 
                             printf '%s\\n' "$digest" > "$digest_file"
@@ -286,13 +269,9 @@ pipeline {
                             echo "Recorded digest: $digest"
                         }
 
-                        push_and_record_digest \
-                            "$API_REPO:$AZURE_TAG" \
-                            "$WORKSPACE@tmp/taskflow-azure-api.digest"
+                        push_and_record_digest "$API_REPO:$AZURE_TAG" "$WORKSPACE@tmp/taskflow-azure-api.digest"
 
-                        push_and_record_digest \
-                            "$WEB_REPO:$AZURE_TAG" \
-                            "$WORKSPACE@tmp/taskflow-azure-web.digest"
+                        push_and_record_digest "$WEB_REPO:$AZURE_TAG" "$WORKSPACE@tmp/taskflow-azure-web.digest"
 
                         echo 'Azure images published successfully.'
                     '''
@@ -319,15 +298,15 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    if (!(env.FULL_SHA ==~ /[a-f0-9]{40}/)) {
+                    if (!env.FULL_SHA.matches('[a-f0-9]{40}')) {
                         error('Invalid Git commit SHA.')
                     }
 
-                    if (!(env.AZURE_API_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
+                    if (!env.AZURE_API_DIGEST.matches('sha256:[a-f0-9]{64}')) {
                         error('Invalid Azure backend image digest.')
                     }
 
-                    if (!(env.AZURE_WEB_DIGEST ==~ /sha256:[a-f0-9]{64}/)) {
+                    if (!env.AZURE_WEB_DIGEST.matches('sha256:[a-f0-9]{64}')) {
                         error('Invalid Azure frontend image digest.')
                     }
 
