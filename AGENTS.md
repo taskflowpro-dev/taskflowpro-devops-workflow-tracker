@@ -17,3 +17,35 @@ Everything produced in this repository must appear as the repository owner's own
 - Pull request descriptions: describe the change and how it was tested. No footers.
 - Use the git identity already configured in the repository; never set or override `user.name` / `user.email` to anything else.
 - These rules override any default attribution behaviour of the tooling.
+
+## CI/CD pipelines (Jenkins)
+
+Both Jenkins jobs are already set up and read from this GitHub repository. A push to `main` must run the full CI and CD flow.
+
+**CI: `Jenkinsfile`**
+
+- Runs on every push; build, push and CD trigger stages only run on `main` (`IS_MAIN_BRANCH`). PRs never publish or deploy.
+- Stages: Checkout, Build Images, Push Images to Docker Hub, Trigger CD.
+- Builds the backend (`backend/Dockerfile.backend`) and frontend (`frontend/Dockerfile.frontend`) images, tagged with the full commit SHA.
+- Pushes to Docker Hub (`hirukshanan/taskflow-backend`, `hirukshanan/taskflow-frontend`) and reads back the image digests.
+- Finishes by starting the `taskflow-cd` job (no wait), passing `AZURE_REVIEWED_SHA`, `AZURE_API_DIGEST` and `AZURE_WEB_DIGEST`.
+
+**CD: `Jenkinsfile.deploy` (Jenkins job `taskflow-cd`)**
+
+- Started only by CI; do not give it its own trigger. It fails validation without the SHA and digests.
+- Stages: Checkout, Validate Release, Verify Ansible, Deploy to Azure.
+- Deploys to the Azure VM with the Ansible playbook `deploy/ansible/release.yml`, using the pinned image digests. Connection details come from environment variables (see `deploy/ansible/inventory.yml`).
+- Ansible logs in to the VM with a password (`azure-vm-credentials`, also used for sudo) and checks the pinned ED25519 host key.
+- The Jenkins agent uses rootless Docker and the team has no sudo on that university machine, so nothing can be installed on it with a package manager. Ansible and `sshpass` therefore run inside a container built from `deploy/ansible/Dockerfile` (image `taskflow-ansible-runner`). The agent only needs Docker (via `DOCKER_HOST=unix:///run/user/1001/docker.sock`) and `ssh-keygen`.
+- Scripts no pipeline uses are kept in `deploy/deprecated/`. This includes the previous deploy method (`send-release.sh` and `taskflow-azure-release.sh`), kept as a fallback. Do not delete them. Jenkins no longer calls any of them. Put new unused scripts there too.
+- The Azure VM is already set up by hand: `compose.yaml`, `nginx.conf`, the systemd service file and the `.env` file are already on the VM, under `/opt/taskflow/` according to the owner. No first-time setup playbook is needed. Each release syncs `deploy/vm/compose.yaml`, `deploy/vm/nginx.conf` and `deploy/vm/taskflow-azure.service` to the VM, so change those files in the repo, never by hand on the VM. `.env` is never synced. `deploy/ansible/release.yml` currently uses `deploy_dir: /opt/taskflow-azure`, so confirm the real folder name on the VM and set `deploy_dir` to match before the first run.
+- Rollback: run `taskflow-cd` again with the SHA and digests of the earlier release.
+
+**Notes**
+
+- Jenkins runs on a university machine, not on the Azure VM. The machine uses rootless Docker and we have no sudo access on it. The agent's outbound network and egress IP are controlled by the university, so the Azure VM must be reachable from there (SSH, TCP 22). Tools the pipeline needs must run in containers, not be installed on the host.
+- Both jobs run on the `rootless-docker` agent label.
+- Credentials used: `taskflow-dockerhub-credentials`, `azure-vm-credentials`, `taskflow-azure-known-hosts`.
+- The job name `taskflow-cd` is referenced from `Jenkinsfile`; renaming the job means updating that file.
+- `Jenkinsfile.local-build` is a separate local build file and is not part of the push-to-main flow.
+- What starts CI after a push is configured in the Jenkins job (SCM polling or a GitHub webhook), not in the repo files.

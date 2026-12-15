@@ -1,0 +1,23 @@
+# Connection details come from the Jenkins job environment so that no secret is
+# written to disk or to the command line.
+#   TASKFLOW_AZURE_HOST        VM hostname or IP
+#   AZURE_SSH_USER             deployment account
+#   AZURE_SSH_PASSWORD         password for that account (also used for sudo)
+#   TASKFLOW_KNOWN_HOSTS_FILE  known_hosts file holding only the pinned host key
+all:
+  hosts:
+    taskflow_azure:
+      ansible_host: "{{ lookup('env', 'TASKFLOW_AZURE_HOST') }}"
+      ansible_user: "{{ lookup('env', 'AZURE_SSH_USER') }}"
+      ansible_password: "{{ lookup('env', 'AZURE_SSH_PASSWORD') }}"
+      ansible_become: true
+      ansible_become_password: "{{ lookup('env', 'AZURE_SSH_PASSWORD') }}"
+      ansible_ssh_common_args: >-
+        -o StrictHostKeyChecking=yes
+        -o UserKnownHostsFile={{ lookup('env', 'TASKFLOW_KNOWN_HOSTS_FILE') }}
+        -o GlobalKnownHostsFile=/dev/null
+        -o HostKeyAlgorithms=ssh-ed25519
+        -o PreferredAuthentications=password
+        -o PubkeyAuthentication=no
+        -o NumberOfPasswordPrompts=1
+        -o ConnectTimeout=15
