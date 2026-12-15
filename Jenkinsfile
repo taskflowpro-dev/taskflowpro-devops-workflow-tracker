@@ -8,6 +8,11 @@ pipeline {
         timeout(time: 30, unit: 'MINUTES')
     }
 
+    triggers {
+        // Check GitHub for new commits every minute.
+        pollSCM('* * * * *')
+    }
+
     environment {
         DOCKER_HOST = 'unix:///run/user/1001/docker.sock'
         DOCKER_BUILDKIT = '1'
