@@ -35,9 +35,9 @@ deploy/
 
 Jenkins runs one release at a time (`disableConcurrentBuilds`).
 
-CI is started by Jenkins SCM polling, so a change on `main` goes live about
-5 to 10 minutes after the commit. Only `main` is built and deployed. A branch
-or pull request runs the checkout stage only.
+Only `main` is built and deployed. A branch or pull request runs the checkout
+stage only. How CI is started (polling schedule or a manual run) is set in the
+Jenkins job; see "Started by" at the top of a build to find out which.
 
 To confirm a release, check that the commit SHA appears as a tag on both Docker
 Hub repositories (`hirukshanan/taskflow-backend` and
