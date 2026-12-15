@@ -80,14 +80,22 @@ this was added overwrites any difference between the VM files and `vm/`.
 
 Only the nginx proxy publishes a port. It routes `/api/` to Spring Boot,
 returns 404 for `/actuator/`, and sends everything else to Next.js. PostgreSQL,
-the API and the frontend have no host ports. Today the proxy listens on
-`127.0.0.1:8000`, so reach it through an SSH tunnel:
+the API and the frontend have no host ports. The proxy is published on port 80
+for the public, and also on `127.0.0.1:8000`, which the release health check
+uses. Open `http://<vm-ip>` in a browser. The NSG must allow TCP 80 from the
+Internet (the `AllowWebProxy` rule in `terraform-azure/main.tf`).
+
+Set `FRONTEND_ORIGIN` in the VM's `.env` to the public URL (for example
+`http://<vm-ip>`). It is the API's allowed origin and defaults to
+`http://localhost:8000` when the line is missing.
+
+The SSH tunnel still works for private access:
 
 ```
 ssh -i ~/.ssh/taskflow-azure-ed25519 -N -L 8000:127.0.0.1:8000 taskflowadmin@<vm-ip>
 ```
 
-Then open `http://localhost:8000`. Public HTTPS is not set up yet.
+Public HTTPS is not set up yet, so logins travel unencrypted until it is.
 
 Memory limits: API 1 GiB (512 MiB JVM heap), PostgreSQL 768 MiB, Next.js
 512 MiB, Nginx 128 MiB. Useful checks on the VM: `sudo docker compose ps` in the
