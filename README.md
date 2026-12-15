@@ -167,5 +167,3 @@ The application is organized as follows:
 ## License
 
 A license has not yet been selected for this repository.
-
-test jenkins automation.
