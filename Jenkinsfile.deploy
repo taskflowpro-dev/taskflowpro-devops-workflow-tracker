@@ -15,6 +15,8 @@ pipeline {
     }
 
     environment {
+        DOCKER_HOST = 'unix:///run/user/1001/docker.sock'
+        ANSIBLE_IMAGE = 'taskflow-ansible-runner'
         TASKFLOW_AZURE_HOST = '20.24.82.161'
         TASKFLOW_AZURE_HOST_FINGERPRINT = 'SHA256:a71um6Dx6aUtaxZZoP7N/pCBBw6WCFn//HmlOAqY0o4'
     }
@@ -42,16 +44,26 @@ pipeline {
             }
         }
 
-        stage('Verify Release Helper') {
+        stage('Verify Ansible') {
             steps {
                 sh '''
                     set -eu
-                    bash -n deploy/azure/send-release.sh
-                    ssh -V
-                    command -v ssh-keygen >/dev/null || {
-                        echo 'ssh-keygen is required on the Jenkins agent.' >&2
-                        exit 1
-                    }
+                    for tool in docker ssh-keygen; do
+                        command -v "$tool" >/dev/null || {
+                            echo "$tool is required on the Jenkins agent." >&2
+                            exit 1
+                        }
+                    done
+                    docker build -q -t "$ANSIBLE_IMAGE" deploy/ansible
+                    docker run --rm \
+                        -e TASKFLOW_AZURE_HOST=syntax-check -e AZURE_SSH_USER=x \
+                        -e AZURE_SSH_PASSWORD=x -e TASKFLOW_KNOWN_HOSTS_FILE=/dev/null \
+                        -v "$PWD/deploy/ansible:/ansible:ro" \
+                        "$ANSIBLE_IMAGE" \
+                        ansible-playbook release.yml --syntax-check \
+                        -e release_sha=0000000000000000000000000000000000000000 \
+                        -e api_digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+                        -e web_digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
                 '''
             }
         }
@@ -76,7 +88,49 @@ pipeline {
                     ]) {
                         sh '''
                             set +x
-                            bash deploy/azure/send-release.sh
+                            set -eu
+
+                            [ -s "$AZURE_KNOWN_HOSTS" ] || {
+                                echo 'The Jenkins known_hosts file is empty or missing.' >&2
+                                exit 1
+                            }
+
+                            mkdir -p "${WORKSPACE}@tmp"
+                            work=$(mktemp -d "${WORKSPACE}@tmp/ansible.XXXXXXXX")
+                            trap 'rm -rf -- "$work"' EXIT
+
+                            # Keep only the ED25519 key that matches the pinned fingerprint.
+                            known_hosts="$work/known_hosts"
+                            ssh-keygen -F "$TASKFLOW_AZURE_HOST" -f "$AZURE_KNOWN_HOSTS" |
+                                while read -r host key_type public_key rest; do
+                                    [ "$key_type" = ssh-ed25519 ] || continue
+                                    fp=$(printf '%s %s\\n' "$key_type" "$public_key" |
+                                        ssh-keygen -E sha256 -lf - | awk '{print $2}') || continue
+                                    if [ "$fp" = "$TASKFLOW_AZURE_HOST_FINGERPRINT" ]; then
+                                        printf '%s %s %s\\n' "$TASKFLOW_AZURE_HOST" "$key_type" "$public_key" > "$known_hosts"
+                                        break
+                                    fi
+                                done
+                            [ -s "$known_hosts" ] || {
+                                echo 'The Azure ED25519 host key does not match the pinned fingerprint.' >&2
+                                exit 1
+                            }
+
+                            # Variables without a value are read from this shell's
+                            # environment, so the password never appears in the
+                            # command line.
+                            docker run --rm \
+                                -e TASKFLOW_AZURE_HOST -e AZURE_SSH_USER -e AZURE_SSH_PASSWORD \
+                                -e TASKFLOW_KNOWN_HOSTS_FILE=/run/known_hosts \
+                                -e ANSIBLE_NOCOLOR=1 \
+                                -v "$known_hosts:/run/known_hosts:ro" \
+                                -v "$PWD/deploy/ansible:/ansible:ro" \
+                                -v "$PWD/deploy/vm:/vm:ro" \
+                                "$ANSIBLE_IMAGE" \
+                                ansible-playbook release.yml \
+                                -e "release_sha=$FULL_SHA" \
+                                -e "api_digest=$AZURE_API_DIGEST" \
+                                -e "web_digest=$AZURE_WEB_DIGEST"
                         '''
                     }
                 }

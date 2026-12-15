@@ -1,0 +1,224 @@
+---
+# Deploys one reviewed release to the Azure VM.
+#
+#   ansible-playbook release.yml \
+#     -e release_sha=<40 hex> -e api_digest=sha256:<64 hex> -e web_digest=sha256:<64 hex>
+#
+# To roll back, run it again with the SHA and digests of the earlier release.
+- name: Deploy TaskFlow release to Azure
+  hosts: taskflow_azure
+  gather_facts: false
+
+  vars:
+    deploy_dir: /opt/taskflow-azure
+    data_dir: /srv/taskflow-data
+    vm_dir: "{{ playbook_dir }}/../vm"
+    api_repo: hirukshanan/taskflow-backend
+    web_repo: hirukshanan/taskflow-frontend
+    compose_cmd: docker compose --project-name taskflow-azure -f compose.yaml
+    new_api: "{{ api_repo }}:{{ release_sha }}@{{ api_digest }}"
+    new_web: "{{ web_repo }}:{{ release_sha }}@{{ web_digest }}"
+
+  tasks:
+    - name: Validate release inputs
+      ansible.builtin.assert:
+        that:
+          - release_sha is match('^[a-f0-9]{40}$')
+          - api_digest is match('^sha256:[a-f0-9]{64}$')
+          - web_digest is match('^sha256:[a-f0-9]{64}$')
+        quiet: true
+      delegate_to: localhost
+      become: false
+
+    - name: Check .env is a root-owned regular file with mode 0600
+      ansible.builtin.stat:
+        path: "{{ deploy_dir }}/.env"
+      register: env_stat
+
+    - name: Fail if .env is not safe
+      ansible.builtin.assert:
+        that:
+          - env_stat.stat.exists
+          - not env_stat.stat.islnk
+          - env_stat.stat.pw_name == 'root'
+          - env_stat.stat.mode == '0600'
+        fail_msg: Expected a root-owned, mode 0600 .env file.
+        quiet: true
+
+    - name: Read expected data disk UUID
+      ansible.builtin.slurp:
+        src: /etc/taskflow-azure-disk-uuid
+      register: expected_uuid
+
+    - name: Read mounted data disk UUID
+      ansible.builtin.command: findmnt -nr -o UUID --mountpoint {{ data_dir }}
+      register: actual_uuid
+      changed_when: false
+
+    - name: Check PostgreSQL directory
+      ansible.builtin.stat:
+        path: "{{ data_dir }}/postgres"
+      register: pg_dir
+
+    - name: Fail if the data disk is not the expected one
+      ansible.builtin.assert:
+        that:
+          - (expected_uuid.content | b64decode | trim) | length > 0
+          - actual_uuid.stdout | trim == expected_uuid.content | b64decode | trim
+          - pg_dir.stat.isdir | default(false)
+        fail_msg: Data disk UUID or PostgreSQL directory check failed.
+        quiet: true
+
+    # Keep the VM's configuration in step with deploy/vm/ in the repository.
+    # Each file is replaced only when it differs, and the old copy is kept next
+    # to it with a timestamp (backup).
+    - name: Sync compose.yaml
+      ansible.builtin.copy:
+        src: "{{ vm_dir }}/compose.yaml"
+        dest: "{{ deploy_dir }}/compose.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        validate: >-
+          docker compose --project-name taskflow-azure -f %s
+          --env-file {{ deploy_dir }}/.env config --quiet
+      no_log: true
+
+    - name: Sync nginx.conf
+      ansible.builtin.copy:
+        src: "{{ vm_dir }}/nginx.conf"
+        dest: "{{ deploy_dir }}/nginx.conf"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+
+    # WorkingDirectory is set to deploy_dir so the unit always matches the
+    # directory this playbook deploys to.
+    - name: Sync the systemd unit
+      ansible.builtin.copy:
+        content: >-
+          {{ lookup('file', vm_dir ~ '/taskflow-azure.service')
+          | regex_replace('(?m)^WorkingDirectory=.*$', 'WorkingDirectory=' ~ deploy_dir) }}
+        dest: /etc/systemd/system/taskflow-azure.service
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      register: unit_file
+
+    - name: Reload systemd after a unit change
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: unit_file.changed
+
+    - name: Read current .env
+      ansible.builtin.slurp:
+        src: "{{ deploy_dir }}/.env"
+      register: env_file
+      no_log: true
+
+    - name: Find current image references
+      ansible.builtin.set_fact:
+        old_api: "{{ ((env_file.content | b64decode) | regex_search('(?m)^API_IMAGE=(.+)$', '\\1') or ['']) | first }}"
+        old_web: "{{ ((env_file.content | b64decode) | regex_search('(?m)^WEB_IMAGE=(.+)$', '\\1') or ['']) | first }}"
+      no_log: true
+
+    - name: Check current image references use the approved repositories
+      ansible.builtin.assert:
+        that:
+          - old_api is match('^' ~ api_repo ~ ':[a-zA-Z0-9_][a-zA-Z0-9_.-]*(@sha256:[a-f0-9]{64})?$')
+          - old_web is match('^' ~ web_repo ~ ':[a-zA-Z0-9_][a-zA-Z0-9_.-]*(@sha256:[a-f0-9]{64})?$')
+          - not old_api.endswith(':latest')
+          - not old_web.endswith(':latest')
+        fail_msg: Current images must use the approved repositories and explicit tags.
+        quiet: true
+
+    - name: Pull the pinned images
+      ansible.builtin.command: docker pull --quiet {{ item }}
+      loop:
+        - "{{ new_api }}"
+        - "{{ new_web }}"
+      changed_when: false
+
+    - name: Prepare and validate the new configuration
+      block:
+        - name: Copy .env to a candidate file
+          ansible.builtin.copy:
+            src: "{{ deploy_dir }}/.env"
+            dest: "{{ deploy_dir }}/.env.candidate"
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Set the new image references
+          ansible.builtin.lineinfile:
+            path: "{{ deploy_dir }}/.env.candidate"
+            regexp: "^{{ item.key }}="
+            line: "{{ item.key }}={{ item.value }}"
+          loop:
+            - { key: API_IMAGE, value: "{{ new_api }}" }
+            - { key: WEB_IMAGE, value: "{{ new_web }}" }
+          loop_control:
+            label: "{{ item.key }}"
+
+        - name: Validate the Compose configuration
+          ansible.builtin.command: >-
+            {{ compose_cmd }} --env-file .env.candidate config --quiet
+          args:
+            chdir: "{{ deploy_dir }}"
+          changed_when: false
+          no_log: true
+
+        - name: Save the previous image pair
+          ansible.builtin.copy:
+            content: |
+              API_IMAGE={{ old_api }}
+              WEB_IMAGE={{ old_web }}
+            dest: "{{ deploy_dir }}/.previous-images"
+            owner: root
+            group: root
+            mode: "0600"
+          when: old_api != new_api or old_web != new_web
+
+        - name: Switch to the new configuration
+          ansible.builtin.command: mv -fT -- .env.candidate .env
+          args:
+            chdir: "{{ deploy_dir }}"
+          when: old_api != new_api or old_web != new_web
+      always:
+        - name: Remove the candidate file
+          ansible.builtin.file:
+            path: "{{ deploy_dir }}/.env.candidate"
+            state: absent
+
+    - name: Restart the TaskFlow service
+      ansible.builtin.systemd:
+        name: taskflow-azure.service
+        state: restarted
+
+    - name: Wait for all containers and the proxy to be healthy
+      ansible.builtin.shell:
+        executable: /bin/bash
+        chdir: "{{ deploy_dir }}"
+        cmd: |
+          set -eu
+          systemctl is-active --quiet taskflow-azure.service
+          for service in db api web proxy; do
+            container=$({{ compose_cmd }} --env-file .env ps -q "$service")
+            [ -n "$container" ]
+            status=$(docker inspect --format '{% raw %}{{.State.Health.Status}} {{.Config.Image}}{% endraw %}' "$container")
+            case "$service" in
+              api) [ "$status" = "healthy {{ new_api }}" ] ;;
+              web) [ "$status" = "healthy {{ new_web }}" ] ;;
+              *)   [ "${status%% *}" = healthy ] ;;
+            esac
+          done
+          curl --noproxy '*' --fail --silent --max-time 3 --output /dev/null http://127.0.0.1:8000/login
+      register: health
+      until: health.rc == 0
+      retries: 60
+      delay: 3
+      changed_when: false
