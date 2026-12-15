@@ -35,6 +35,16 @@ deploy/
 
 Jenkins runs one release at a time (`disableConcurrentBuilds`).
 
+CI is started by Jenkins SCM polling, so a change on `main` goes live about
+5 to 10 minutes after the commit. Only `main` is built and deployed. A branch
+or pull request runs the checkout stage only.
+
+To confirm a release, check that the commit SHA appears as a tag on both Docker
+Hub repositories (`hirukshanan/taskflow-backend` and
+`hirukshanan/taskflow-frontend`), and that the VM runs it:
+`sudo grep -E '^(API_IMAGE|WEB_IMAGE)=' /opt/taskflow-azure/.env` and
+`sudo docker ps`.
+
 ## Jenkins requirements
 
 | Item | Requirement |
