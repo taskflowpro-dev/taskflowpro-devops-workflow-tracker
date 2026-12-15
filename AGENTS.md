@@ -48,4 +48,4 @@ Both Jenkins jobs are already set up and read from this GitHub repository. A pus
 - Credentials used: `taskflow-dockerhub-credentials`, `azure-vm-credentials`, `taskflow-azure-known-hosts`.
 - The job name `taskflow-cd` is referenced from `Jenkinsfile`; renaming the job means updating that file.
 - `Jenkinsfile.local-build` is a separate local build file and is not part of the push-to-main flow.
-- What starts CI after a push is configured in the Jenkins job (SCM polling or a GitHub webhook), not in the repo files.
+- CI is started by Jenkins SCM polling: the CI job checks the GitHub repository on a schedule and builds when it sees new commits. It is not started by a GitHub webhook, and the `Jenkinsfile` has no `triggers` block. The polling schedule is set in the Jenkins job configuration, so a push to `main` can take up to one polling interval to start a build. CD (`taskflow-cd`) is started by CI, not by polling.
