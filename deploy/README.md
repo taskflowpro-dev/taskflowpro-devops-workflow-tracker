@@ -48,7 +48,8 @@ Jenkins runs one release at a time (`disableConcurrentBuilds`).
 
 ## On the VM
 
-The VM was first set up by hand. The deployment directory holds
+The VM was first set up by hand. The deployment directory is
+`/opt/taskflow-azure` (root-only, mode 0750) and holds
 `compose.yaml` and `nginx.conf` (kept in sync from `vm/` on each release) and a
 root-owned `.env` (mode 0600) with `API_IMAGE`, `WEB_IMAGE`, `DATABASE_PASSWORD`
 and `JWT_SECRET`, which stays on the VM. The playbook's `deploy_dir` variable
@@ -78,24 +79,31 @@ this was added overwrites any difference between the VM files and `vm/`.
 
 ## Access
 
-Only the nginx proxy publishes a port. It routes `/api/` to Spring Boot,
-returns 404 for `/actuator/`, and sends everything else to Next.js. PostgreSQL,
-the API and the frontend have no host ports. The proxy is published on port 80
-for the public, and also on `127.0.0.1:8000`, which the release health check
-uses. Open `http://<vm-ip>` in a browser. The NSG must allow TCP 80 from the
-Internet (the `AllowWebProxy` rule in `terraform-azure/main.tf`).
+The site is public at `https://taskflowpro.eastasia.cloudapp.azure.com`. TLS
+is handled by Caddy, which runs on the VM itself (not in Compose), listens on
+ports 80 and 443, gets its certificate automatically and forwards to the nginx
+proxy. Its config is `/etc/caddy/Caddyfile`:
 
-Set `FRONTEND_ORIGIN` in the VM's `.env` to the public URL (for example
-`http://<vm-ip>`). It is the API's allowed origin and defaults to
-`http://localhost:8000` when the line is missing.
+```
+taskflowpro.eastasia.cloudapp.azure.com {
+	reverse_proxy 127.0.0.1:8000
+}
+```
 
-The SSH tunnel still works for private access:
+Only that proxy is reachable from the host: the nginx container publishes
+`127.0.0.1:8000` and nothing else. Do not publish port 80 or 443 from Compose,
+because Caddy already holds them. nginx routes `/api/` to Spring Boot, returns
+404 for `/actuator/`, and sends everything else to Next.js. PostgreSQL, the API
+and the frontend have no host ports. The API's allowed origin
+(`FRONTEND_ORIGIN` in `vm/compose.yaml`) is the HTTPS domain above, so change it
+there if the domain changes. The NSG allows TCP 80 and 443 from the Internet
+(`AllowWebProxy` in `terraform-azure/main.tf`).
+
+An SSH tunnel to the proxy still works for private access:
 
 ```
 ssh -i ~/.ssh/taskflow-azure-ed25519 -N -L 8000:127.0.0.1:8000 taskflowadmin@<vm-ip>
 ```
-
-Public HTTPS is not set up yet, so logins travel unencrypted until it is.
 
 Memory limits: API 1 GiB (512 MiB JVM heap), PostgreSQL 768 MiB, Next.js
 512 MiB, Nginx 128 MiB. Useful checks on the VM: `sudo docker compose ps` in the
